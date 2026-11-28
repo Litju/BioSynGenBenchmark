@@ -6,13 +6,12 @@ import csv
 import json
 from pathlib import Path
 import platform
+import re
 import shutil
 
 from biosyngen_benchmark.paired_source import digest, require, strict_json, verify_source
+from scripts.execute_res524_pilot import COMMIT, CONFIG_SHA, CONTRACT, COUNT, SEED, TREE
 
-COMMIT = "9732c84e1737e5e52ec436799a31c439324770e0"
-TREE = "16f4b8b62ccbc8da63d0ef7dbfce88a81ea90662"
-CONFIG_SHA = "283adf4d642edaf4c46536513f011863be4e3b24180468f731d264b3fcaf5746"
 BOUNDED = "BOUNDED_CAPTURE_MAPPING"
 REFUSED = "REFUSED_UNBOUNDED_SAMPLE_JITTER"
 GUIDE = "NOT_APPLICABLE_CONSTRAINED_VERTICAL_GUIDE"
@@ -75,9 +74,30 @@ def guide_witness(source, reference, manifest, notes):
             "scope": "IDEAL_CONSTRAINED_APPARATUS_ONLY"}
 
 
-def seal(root, out):
+def verify_execution(root, replica, expected_sha):
+    receipt = root / f"execution-{replica}.json"
+    require(re.fullmatch(r"[0-9a-f]{64}", expected_sha) and receipt.is_file()
+            and digest(receipt) == expected_sha, "PILOT_TRUSTED_EXECUTION_RECEIPT_MISMATCH")
+    record = read(receipt)
+    require((record["contract"], record["replica"], record["generator_commit"], record["generator_tree"],
+             record["config_sha256"], record["base_seed"], record["count"]) ==
+            (CONTRACT, replica, COMMIT, TREE, CONFIG_SHA, SEED, COUNT), "PILOT_EXECUTION_IDENTITY_MISMATCH")
+    target = root / f"replica-{replica}"
+    for path, key in ((target / "run.json", "run_sha256"), (target / "inventory.json", "inventory_sha256"),
+                      (root / f"verification-{replica}.json", "verification_sha256")):
+        require(digest(path) == record[key], f"PILOT_EXECUTION_ARTIFACT_MISMATCH:{path.name}")
+    require(record["cases"] == read(target / "run.json")["cases"], "PILOT_EXECUTION_CASE_MISMATCH")
+    return record
+
+
+def seal(root, out, execution_a, execution_b):
     config = root / "pilot.json"
     require(digest(config) == CONFIG_SHA, "PILOT_CONFIG_DIGEST_MISMATCH")
+    executions = [verify_execution(root, name, sha) for name, sha in (("a", execution_a), ("b", execution_b))]
+    first, second = executions
+    require(first["execution_id"] != second["execution_id"] and first["executables"] == second["executables"]
+            and first["launcher_sha256"] == second["launcher_sha256"] and first["runtime"] == second["runtime"],
+            "PILOT_EXECUTION_REPLICAS_MISMATCH")
     a, b = root / "replica-a", root / "replica-b"
     namespaces = ("SOURCE", "DIAGNOSTICS", "TRUTH")
     records = inventory(a, namespaces)
@@ -132,6 +152,8 @@ def seal(root, out):
                 == case["verified_source"], "CONSUMER_PACKAGE_SOURCE_VERIFICATION_MISMATCH")
     handoff = {"schema_id": "BSMB-RES524-CONSUMER-HANDOFF-1.0",
         "generator_commit": COMMIT, "generator_tree": TREE, "generator_contract": "BSMB-GENERATOR-1.1",
+        "execution_contract": CONTRACT,
+        "generation_executions": [record["execution_id"] for record in executions],
         "configuration_sha256": CONFIG_SHA, "base_seed": 524, "case_seeds": [524, 525, 526],
         "runtime_dependencies": {"Python": platform.python_version(), "third_party": [],
                                  "platform": platform.platform()},
@@ -147,6 +169,7 @@ def seal(root, out):
     write(out / "handoff.json", handoff)
     write(root / "evaluator-handoff.json", {"schema_id": "BSMB-RES524-EVALUATOR-HANDOFF-1.0",
         "consumer_handoff_sha256": digest(out / "handoff.json"), "files": records,
+        "execution_receipts_sha256": {"a": execution_a, "b": execution_b},
         "replica": "replica-a", "verification_report_sha256": digest(root / "verification-a.json"),
         "qualification": [{k: case[k] for k in ("case_id", "model_reference_status", "full_case_status")}
                           for case in report["cases"]], "release": "AFTER_CONSUMER_OUTPUT_SEAL"})
@@ -156,8 +179,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--consumer-out", type=Path, required=True)
+    parser.add_argument("--execution-a", required=True, help="Trusted digest returned by replica A execution")
+    parser.add_argument("--execution-b", required=True, help="Trusted digest returned by replica B execution")
     args = parser.parse_args()
-    seal(args.root, args.consumer_out)
+    seal(args.root, args.consumer_out, args.execution_a, args.execution_b)
 
 
 if __name__ == "__main__":

@@ -5,24 +5,31 @@ and tree `16f4b8b62ccbc8da63d0ef7dbfce88a81ea90662`. The sealing tool and
 historical pilot guard are later producer tooling. The earlier development
 receipt retains its original `f06d5c4f` pin.
 
-Run the following in the canonical repository at the pinned generator revision,
-with the exact LF-terminated configuration in `RES524_PILOT_CONFIG.json`.
-Use a new run directory and enforce each command's exit code.
+Place the exact LF-terminated configuration from RES524_PILOT_CONFIG.json
+at RUN/pilot.json in a fresh run directory. From the handoff-tooling revision:
 
 ```powershell
-python -m scripts.generate_paired_corpus --config RUN/pilot.json --protocol all --count 3 --seed 524 --out RUN/replica-a
-python -m scripts.verify_paired_corpus --root RUN/replica-a --out RUN/verification-a.json
-python -m scripts.generate_paired_corpus --config RUN/pilot.json --protocol all --count 3 --seed 524 --out RUN/replica-b
-python -m scripts.verify_paired_corpus --root RUN/replica-b --out RUN/verification-b.json
+$receiptA = python -m scripts.execute_res524_pilot --root RUN --replica a
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+$receiptB = python -m scripts.execute_res524_pilot --root RUN --replica b
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+python -m scripts.seal_res524_pilot --root RUN --consumer-out RUN/consumer --execution-a $receiptA --execution-b $receiptB
 ```
 
-Run `python -m scripts.seal_res524_pilot --root RUN --consumer-out RUN/consumer`
-from the handoff tooling revision. It requires identical generated inventories
-and independent qualification reports, and reruns the existing SOURCE-only
-verifier on the distributed copy. Runtime and memory are recorded separately
-from replay equality. The two guided cases carry a geometry witness bound to
-the exact SOURCE manifest. Reference outcomes and protected file hashes are
-in the evaluator receipt.
+The execution tool archives executable files from the pinned Git object and
+launches separate isolated Python processes for generation and independent
+reference verification. Its receipt binds executable inventory, Python and
+configuration identity, seed, cases, run inventory and verifier output. Retain
+the returned digest via the trusted operator channel. The unsigned receipt
+and digest establish local execution custody under that operator. They
+provide no attestation against a compromised host or operator.
+
+The sealer checks both trusted digests and requires identical generated file
+inventories and verification reports. It reruns the SOURCE-only verifier on
+the distributed copy. Runtime and memory are separate from replay equality.
+The two guide cases carry geometry witnesses bound to exact SOURCE manifests.
+Reference outcomes and protected file hashes remain in the evaluator receipt.
+Previously sealed historical bytes retain their original handoff and receipt.
 
 | Case | FORCE samples | LPT samples | Independent model reference | Synchronization |
 | --- | ---: | ---: | --- | --- |
