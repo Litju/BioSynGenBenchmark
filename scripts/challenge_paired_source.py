@@ -1,4 +1,4 @@
-"""Actual open-adapter adversaries against fresh generated source, not holdouts."""
+"""Historical open-adapter adversaries for the two-edge pilot."""
 
 import argparse
 import hashlib
@@ -6,8 +6,9 @@ import json
 from pathlib import Path
 import shutil
 
-from qualify_paired_source import import_open_bundle, execute, ComputationRefusal, STAMP
-from plate2bar_instrument.measurement import MeasurementRefusal
+from qualify_paired_source import execute, STAMP
+from plate2bar_instrument.computation import ComputationRefusal
+from plate2bar_instrument.measurement import import_open_bundle, MeasurementRefusal
 
 
 def main():
