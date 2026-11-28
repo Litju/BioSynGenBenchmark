@@ -1,7 +1,6 @@
 """Independent spatial observation checks for the bounded Human V2 pilot."""
 
 import argparse
-from bisect import bisect_right
 import gzip
 import json
 import math
@@ -16,6 +15,7 @@ from biosyngen_benchmark.paired_source import (
     source_inventory, strict_json, validate_capture,
 )
 from biosyngen_benchmark.receiving_acceptance import evaluate_receiving
+from scripts.res840_cable_reference import cable_reference
 from scripts.res840_observation_contract import (
     CASES, HOLD, RELEASE, require_cases, require_observation_dispositions, require_revision,
 )
@@ -102,37 +102,9 @@ def qualify(root, case_id, expected_source=None):
     impulses = force_reference(manifest, reference, streams["force"])
     lpt = manifest["lpt"]
     angle = read_rows(source / "streams/angle.csv", BASE_COLUMNS + ("encoder_length_m", "inclination_rad", "slack"))
-    require(len(angle) == len(streams["lpt"]), "SPATIAL_ANGLE_COVERAGE_MISMATCH")
-    p0 = float(lpt["zero"]["encoder_length_m"])
-    slack = any(row["slack"] == "1" for row in angle)
-    require(slack == (lpt["derived"] is None), "SPATIAL_SLACK_DISPOSITION_MISMATCH")
-    for a, raw in zip(angle, streams["lpt"]):
-        require(all(a[k] == raw[k] for k in BASE_COLUMNS) and a["slack"] in ("0", "1") and
-                abs(float(a["encoder_length_m"]) - p0 - float(raw["displacement_m"])) <= 1e-12,
-                "SPATIAL_ENCODER_LINEAGE_MISMATCH")
-    if not slack:
-        frames = reference["frames"]
-        local, anchor = lpt["attachment_local_m"], lpt["anchor_world_m"]
-        times = [f["t"] for f in frames]
-        heights = [f["bar_frame"]["position"][2] - anchor[2] +
-                   sum(a * b for a, b in zip(f["bar_frame"]["rotation"][2], local)) for f in frames]
-        samples = reference["lpt_true_times_s"]
-
-        def height(t):
-            i = min(len(times) - 2, bisect_right(times, t) - 1)
-            return heights[i] + (t - times[i]) * (heights[i + 1] - heights[i]) / (times[i + 1] - times[i])
-
-        zero = p0 * math.cos(float(lpt["zero"]["inclination_rad"]))
-        z0 = height(samples[0])
-        derived = read_rows(source / lpt["derived"], BASE_COLUMNS + ("displacement_m", "lower_m", "upper_m"))
-        require(len(derived) == len(angle), "SPATIAL_DERIVED_COVERAGE_MISMATCH")
-        for row, a in zip(derived, angle):
-            observed = float(a["encoder_length_m"]) * math.cos(float(a["inclination_rad"])) - zero
-            truth_z = height(samples[int(row["sample_index"])]) - z0
-            require(all(row[k] == a[k] for k in BASE_COLUMNS) and
-                    abs(float(row["displacement_m"]) - observed) <= 1e-12 and
-                    float(row["lower_m"]) <= truth_z <= float(row["upper_m"]),
-                    "SPATIAL_VERTICAL_REFERENCE_MISMATCH")
+    derived = None if lpt["derived"] is None else read_rows(
+        source / lpt["derived"], BASE_COLUMNS + ("displacement_m", "lower_m", "upper_m"))
+    slack = cable_reference(lpt, reference, streams["lpt"], angle, derived)
     return {"case": case_id, "source": "PASS", "clock": "BOUNDED_CAPTURE_MAPPING", "gaps": gaps,
             "derived_vertical": "SLACK_REFUSED" if slack else "MODEL_INTERVAL_CONTAINS_REFERENCE",
             "force": "INDEPENDENT_TRANSDUCER_REPLAY_PASS", "plate_impulses_N_s": impulses,
