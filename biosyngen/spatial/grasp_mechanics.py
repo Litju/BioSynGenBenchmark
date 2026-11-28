@@ -139,7 +139,8 @@ def _point_jacobian(model, data, body, point):
     return jp
 
 
-def generalized_equilibrium(model, data, contacts, *, actuator_scale=1.0, min_normal_n=0.0):
+def generalized_equilibrium(model, data, contacts, *, actuator_scale=1.0, min_normal_n=0.0,
+                            prove_capacity_refusal=False):
     """Static generalized equilibrium certificate at the current qpos (qvel taken as 0).
 
     contacts: rows from :func:`candidate_contacts`. The contact force acts on
@@ -184,11 +185,11 @@ def generalized_equilibrium(model, data, contacts, *, actuator_scale=1.0, min_no
     nc, nu, ne = contact_a.shape[1], model.nu, eq_a.shape[1]
     scale = max(1., float(np.abs(rhs).max()))
 
-    def solve(bound_actuators, minimize_utilization):
+    def solve(bound_actuators, minimize_utilization, residual_limit=None):
         # variables: lambda(nc)>=0, tau(nu), eta(ne) free, slack+(nv), slack-(nv), u (utilization)
         a_eq = np.hstack([contact_a, act, eq_a, np.eye(nv), -np.eye(nv), np.zeros((nv, 1))])
         n = nc+nu+ne+2*nv+1
-        bounds = [(0, None)]*nc + [(None, None)]*nu + [(None, None)]*ne + [(0, None)]*(2*nv) + [(0, None)]
+        bounds = [(0, None)]*nc + [(None, None)]*(nu+ne) + [(0, residual_limit)]*(2*nv) + [(0, None)]
         a_ub, b_ub = [], []
         for a in range(nu):  # |tau_a| <= u cap_a ; and u <= actuator_scale when bounded
             row = np.zeros(n); row[nc+a] = 1; row[-1] = -cap[a]; a_ub.append(row); b_ub.append(0)
@@ -226,6 +227,7 @@ def generalized_equilibrium(model, data, contacts, *, actuator_scale=1.0, min_no
         feasible = float(np.abs(resid).max()) <= tol
     else:
         feasible = False
+    solver_status = {}
     if not feasible:
         free = solve(False, True)
         if free.status == 0:
@@ -234,12 +236,17 @@ def generalized_equilibrium(model, data, contacts, *, actuator_scale=1.0, min_no
         else:
             free_ok = False
         code = "ACTUATOR_INFEASIBLE" if free_ok else "STATIC_GRASP_INFEASIBLE"
+        if prove_capacity_refusal and free_ok:
+            # The regular fit minimizes residual with unbounded slack. Bound each signed slack
+            # here to test feasibility under the actual per-DOF residual tolerance.
+            strict = solve(True, False, residual_limit=tol)
+            solver_status = dict(bounded_status=int(strict.status), unbounded_status=int(free.status))
         if free.status != 0:
-            return dict(code=code, feasible=False, lp_message=free.message, contacts=len(contacts))
+            return dict(code=code, feasible=False, lp_message=free.message, contacts=len(contacts), **solver_status)
     else:
         code = "STATIC_EQUILIBRIUM_FEASIBLE"
     util = np.abs(tau)/cap
-    return dict(code=code, feasible=code == "STATIC_EQUILIBRIUM_FEASIBLE", contacts=len(contacts),
+    return dict(code=code, feasible=code == "STATIC_EQUILIBRIUM_FEASIBLE", contacts=len(contacts), **solver_status,
                 max_generalized_residual=float(np.abs(resid).max()), residual_tolerance=float(tol),
                 actuator_force=tau.tolist(), actuator_utilization=util.tolist(),
                 max_utilization=float(util.max()) if nu else 0.0, capacity_margin=float(1-util.max()) if nu else 1.0,

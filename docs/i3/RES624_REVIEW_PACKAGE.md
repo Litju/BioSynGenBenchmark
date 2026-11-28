@@ -11,6 +11,22 @@ No merge, release, tag, Done transition or owner scientific acceptance is claime
 
 ## Source and evidence identity
 
+### PR #16 platform-comparison repair
+
+- The hosted baseline at `39d145ffc6291b4582761e5c03b60412a7bf9f24` had ten successful jobs and one failed comparison. Replaying its two downloaded artifacts reproduced all seven reported discrepancies. All seven evaluator digests on Ubuntu match the LF Git blobs. All seven Windows digests match the CRLF checkout representation of those same blobs.
+- Receipts now bind the clean commit and tree, canonical source SHA-256 digests, Git blob IDs, and separate runtime byte digests. The comparator resolves the canonical inventory from its own checkout and validates each producer's runtime representation. The rule applies to declared Python files.
+- Reconstructing the historical compiled capacity digests at all 1,024 possible bisection-derived scales identified Ubuntu's exact scale of `0.07080078125` and Windows' scale of `0.0712890625`. The campaign fixes the latter from the retained Gate D/E reference. Feasibility bisection stays visible as a sensitivity diagnostic. Receipts record the declared spec, MJCF digest, actual intervention, solver setup and selected compiled parameters separately.
+- The fixed-capacity challenge requires an infeasible bounded static feasibility solve with the declared residual tolerance, a feasible solution with actuator bounds lifted, and saturation of an actuator affected by the intervention. The release challenge requires a qualified prefix with bilateral support and the timed contact-loss event. Angular diagnostics after collapse and the offending pad and force details remain in the reports.
+- The `5e-7 N m s` angular allowance is an empirical bound for the declared elliptic-cone hold configuration and the tested timestep and subject/load/perturbation envelope. The frozen RES-618 RED is retained. The pad contact location gate is based on a coarse distance from the registered pad body's COM. Exact pad-surface binding remains unqualified.
+
+The historical receipt below remains applicable to its recorded source and evidence. PR #16 requires fresh Windows/Linux results and independent final-head review before scientific acceptance.
+
+At `21542c2b97e0a04a0e129952144934abf85f2634`, both platforms qualified the declared scope, but the comparator refused all 12 compiled digests. Local Windows and a Linux container rebuilt all 24 recorded platform/case digests exactly with MuJoCo 3.3.7, NumPy 2.4.4 and SciPy 1.17.1. Only `geom_quat` differed, by six components per case. Each differing pair spans one adjacent binary64 value, with a maximum absolute component difference of `1.1102230246251565e-16`. The exact-digest comparison now covers all other selected compiled fields. The geometry check verifies finite unit quaternions and permits only equality or a single adjacent binary64 step per component. Both full raw fingerprints remain in the receipts and each negative signature must match its own platform receipt.
+
+[Failed comparison at the reproduced head](https://github.com/Litju/BioSynGenBenchmark/actions/runs/46091929681/job/140820341370) · [MuJoCo 3.3.7 geometry orientation compilation](https://github.com/google-deepmind/mujoco/blob/3.3.7/src/user/user_objects.cc#L3370-L3393)
+
+[Hosted baseline and comparison job](https://github.com/Litju/BioSynGenBenchmark/actions/runs/43871294841/job/133327589622)
+
 | Item | Value |
 |---|---|
 | Repository | https://github.com/Litju/BioSynGenBenchmark |

@@ -36,16 +36,43 @@ class ReceivingGates(unittest.TestCase):
         self.assertEqual(r["bar_lifted_20mm_into_fingers"], "POSE_INADMISSIBLE")
         self.assertEqual(r["bar_displaced_50mm_out_of_hands"], "STATIC_GRASP_INFEASIBLE")
 
+    def test_compiled_identity_binds_physical_model_changes(self):
+        from biosyngen.spatial.plant_v2 import HumanV2Plant
+        from scripts.res624_receipt import model_identity
+
+        expected = model_identity(HumanV2Plant.build())
+        for field in ("body_mass", "body_inertia", "geom_friction", "geom_pos", "geom_size", "geom_contype",
+                      "jnt_range", "actuator_forcerange"):
+            with self.subTest(field=field):
+                plant = HumanV2Plant.build()
+                getattr(plant.model, field).flat[-1] += 1
+                observed = model_identity(plant)
+                self.assertNotEqual(observed["parameter_set_sha256"], expected["parameter_set_sha256"])
+                self.assertNotEqual(observed["exact_parameter_set_sha256"], expected["exact_parameter_set_sha256"])
+                self.assertEqual(observed["declared_mjcf_sha256"], expected["declared_mjcf_sha256"])
+        plant = HumanV2Plant.build()
+        plant.model.geom_quat[1, 0] = np.nextafter(plant.model.geom_quat[1, 0], np.inf)
+        observed = model_identity(plant)
+        self.assertNotEqual(observed["parameter_set_sha256"], expected["parameter_set_sha256"])
+        self.assertEqual(observed["exact_parameter_set_sha256"], expected["exact_parameter_set_sha256"])
+        self.assertNotEqual(observed["geom_quat"], expected["geom_quat"])
+        plant = HumanV2Plant.build()
+        plant.model.opt.timestep *= .5
+        self.assertNotEqual(model_identity(plant)["solver"], expected["solver"])
+
     def test_insufficient_arm_capacity_is_refused(self):
         from biosyngen.spatial.receiving_grasp_v2 import qualify_static
         from biosyngen.spatial.model_v2 import HumanV2Spec
-        from scripts.res624_receiving_campaign import _scale_arm_capacity, clone
+        from scripts.res624_receiving_campaign import ARM_CAPACITY_CHALLENGE_SCALE, _scale_arm_capacity, clone
         t = self.nominal["arm_capacity_threshold"]
         self.assertGreater(t, 0)
         self.assertLess(t, 1)
         p = clone(HumanV2Spec(), self.nominal["qpos"])
-        _scale_arm_capacity(p, .5*t)
-        self.assertEqual(qualify_static(p)["verdict"], "ACTUATOR_INFEASIBLE")
+        _scale_arm_capacity(p, ARM_CAPACITY_CHALLENGE_SCALE)
+        result = qualify_static(p, prove_capacity_refusal=True)
+        self.assertEqual(result["verdict"], "ACTUATOR_INFEASIBLE")
+        self.assertEqual(result["certificate"]["bounded_status"], 2)
+        self.assertEqual(result["certificate"]["unbounded_status"], 0)
 
     def test_forward_hold_red_window_is_contact_supported(self):
         from scripts.res624_receiving_campaign import frame_metrics, run_case
