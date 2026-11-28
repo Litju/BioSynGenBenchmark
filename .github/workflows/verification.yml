@@ -185,6 +185,13 @@ jobs:
         run: python -m scripts.res624_contact_audit --out runs/i3/res624/ci/gateB
       - name: RES-840 spatial observation analytical controls
         run: python -m unittest -v tests.test_res840_plates tests.test_res840_cable tests.test_res840_force_acquisition
+      - name: RES-840 replay both observation replicas and verify all dispositions
+        run: python -m scripts.replay_spatial_hold_observations --run runs/i3/res840/working/ci
+      - name: Retain only the spatial observation summary
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: res840-observation-${{ matrix.os }}
+          path: runs/i3/res840/working/ci/summary.json
       - name: RES-624 Gate C isolated contact-only two-hand grasp qualification
         run: python -m scripts.res624_isolated_grasp --out runs/i3/res624/ci/gateC
       - name: RES-624 Gate A grasp-contact diagnosis of the frozen RED (never writes RES-618 evidence)
@@ -222,6 +229,12 @@ jobs:
           path: runs/i3/res624/platforms
       - name: Compare categorical verdicts exactly and numeric fields within declared tolerances
         run: python -m scripts.res624_compare_platforms --root runs/i3/res624/platforms --out runs/i3/res624/platforms/comparison.json
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: res840-observation-*
+          path: runs/i3/res840/working/platforms
+      - name: Compare spatial observation dispositions across platforms
+        run: python -m scripts.replay_spatial_hold_observations --compare runs/i3/res840/working/platforms
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
