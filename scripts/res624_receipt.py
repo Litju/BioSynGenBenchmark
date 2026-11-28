@@ -97,6 +97,7 @@ def model_identity(plant):
     return dict(parameter_set_sha256=h.hexdigest(), nbody=int(m.nbody), ngeom=int(m.ngeom), nu=int(m.nu),
                 declared_spec=asdict(plant.spec),
                 declared_mjcf_sha256=hashlib.sha256(build_mjcf_v2(plant.spec).encode("utf-8")).hexdigest(),
+                actuator_capacity_nm={name: capacity for name, _, capacity in plant.actuated},
                 bar_mass_kg=float(m.body_mass[plant.body_id("barbell")]), human_mass_kg=float(m.body_mass[1:].sum()-m.body_mass[plant.body_id("barbell")]),
                 solver=solver_config(m))
 

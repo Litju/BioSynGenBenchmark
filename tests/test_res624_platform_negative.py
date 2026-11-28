@@ -35,7 +35,8 @@ def negative_case(name, receipt):
                                  controller=receipt["controller"]["identity"],
                                  model_parameter_set_sha256="2" * 64)
     if name == CAPACITY:
-        signature.update(arm_saturation_s=0., arm_saturation=dict(t_s=0., actuator="l_sh_flex", force=9., capacity=9.),
+        signature.update(arm_saturation_s=0., arm_saturation=dict(t_s=0., actuator="l_sh_flex", force=9.267578125,
+                                                                 capacity=9.267578125),
                          static_proof=dict(code=code, bounded_status=2, unbounded_status=0, max_utilization=2.,
                                            max_generalized_residual=0., residual_tolerance=1e-7),
                          qualified_prefix=dict(duration_s=0., outcome="STATIC_ACTUATOR_INFEASIBLE"))
@@ -50,24 +51,19 @@ def negative_case(name, receipt):
 
 
 def adversarial():
-    from biosyngen_benchmark.negative_signature import SIGNATURE_VERSION
+    from biosyngen_benchmark.negative_signature import ADVERSARIAL_EXPECTATIONS, SIGNATURE_VERSION
 
-    controls = {
-        "external_support_hand_load_5pct": ("GRASP_UNSUPPORTED", "INSUFFICIENT_HAND_SUPPORT"),
-        "declared_friction_violated": ("CONTACT_INADMISSIBLE", "OUTSIDE_FRICTION_CONE"),
-        "forged_pad_body_identity": ("GRASP_IDENTITY_UNADMISSIBLE", "GRASP_BODY_GEOM_MISMATCH"),
-        "forged_pad_contact_point": ("GRASP_IDENTITY_UNADMISSIBLE", "CONTACT_POINT_OFF_REGISTERED_INTERFACE"),
-    }
     return {name: dict(signature=dict(version=SIGNATURE_VERSION, challenge=name, expected=category,
                                       observed=category, reason_codes=[reason]),
-                       diagnostics=[dict(reason=[(reason, "proximal_pad", 7.4)])])
-            for name, (category, reason) in controls.items()}
+                       diagnostics=[dict(outcome=category, reason_codes=[reason], reason=[(reason, "proximal_pad", 7.4)])])
+            for name, (category, reason) in ADVERSARIAL_EXPECTATIONS.items()}
 
 
-def report():
+def report(platform="Linux-fixture"):
     canonical, _ = repository_source()
     receipt = dict(**copy.deepcopy(canonical), worktree_clean=True, uncommitted_outside_evidence=[],
                    mujoco="3.3.7", scipy="1.17.1", numpy="2.4.4",
+                   platform=platform,
                    evaluator=dict(sha256={p: canonical["source_sha256"][p] for p in EVALUATOR}),
                    runtime_source_sha256=canonical["source_sha256"].copy(), controller=dict(identity="controller"))
     q = dict(receipt=receipt,
@@ -78,10 +74,12 @@ def report():
              contact_model_sensitivity=dict(pyramidal_cone="NUMERICAL_NOT_QUALIFIED"))
     receipt["models"] = {name: dict(declared_spec={"profile": "synthetic"}, declared_mjcf_sha256="1" * 64,
                                     parameter_set_sha256="2" * 64, solver={"timestep_s": .001},
+                                    actuator_capacity_nm={"l_sh_flex": 9.267578125 if name == "arm_capacity_half_threshold" else 130.},
                                     nbody=32, ngeom=48, nu=48) for name in q["cases"]}
     for name, case in q["cases"].items():
         case["intervention"] = dict(modifier=["arm_capacity", .0712890625] if name == "arm_capacity_half_threshold" else None,
-                                    duration_s=2., controls={"release_at_s": 1.} if name == "finger_release_at_1s" else {})
+                                    duration_s=1. if name == "arm_capacity_half_threshold" else 2.,
+                                    controls={"release_at_s": 1.} if name == "finger_release_at_1s" else {})
     n = dict(receipt=copy.deepcopy(receipt), checks=dict(x=True), energy=dict(relative_to_gross_flux=8e-5),
              timestep_refinement=dict(observed_ratio=1.94, bar_traj_max_diff_1ms_vs_0p5ms_m=1.5e-5,
                                       bar_traj_max_diff_0p5ms_vs_0p25ms_m=7.9e-6),
@@ -94,7 +92,7 @@ class NegativeSignatureComparison(unittest.TestCase):
         from scripts.res624_compare_platforms import compare
         with tempfile.TemporaryDirectory() as t:
             for plat in ("ubuntu-24.04", "windows-latest"):
-                q, n = report()
+                q, n = report("Windows-fixture" if plat == "windows-latest" else "Linux-fixture")
                 if mutate and (both or plat == "windows-latest"):
                     mutate(q, n)
                 d = Path(t)/f"human-v2-receiving-{plat}"
@@ -146,7 +144,7 @@ class NegativeSignatureComparison(unittest.TestCase):
             capacity = q["cases"]["arm_capacity_half_threshold"]["failure_signature"]
             capacity["diagnostics"]["reason"] = "ANGULAR_ATTITUDE_REFERENCE_MISMATCH"
             for name in ("declared_friction_violated", "forged_pad_body_identity", "forged_pad_contact_point"):
-                q["adversarial"][name]["diagnostics"] = [dict(reason=[("other eligible pad", 8.2)])]
+                q["adversarial"][name]["diagnostics"][0]["reason"] = [("other eligible pad", 8.2)]
         r = self.run_compare(mutate)
         self.assertEqual(r["outcome"], "PLATFORMS_CONSISTENT", r["problems"])
 
@@ -161,8 +159,10 @@ class NegativeSignatureComparison(unittest.TestCase):
         self.assertEqual(r["outcome"], "PLATFORM_COMPARISON_FAILED")
 
     def test_first_contact_loss_inside_tolerance_passes(self):
-        r = self.run_compare(lambda q, n: q["cases"]["finger_release_at_1s"]["failure_signature"].update(
-            contact_loss_s=1.016))
+        def mutate(q, n):
+            sig = q["cases"]["finger_release_at_1s"]["failure_signature"]
+            sig["contact_loss_s"] = sig["first_event"]["t_s"] = 1.016
+        r = self.run_compare(mutate)
         self.assertEqual(r["outcome"], "PLATFORMS_CONSISTENT", r["problems"])
 
     def test_different_pre_failure_support_fails(self):
@@ -208,6 +208,21 @@ class NegativeSignatureComparison(unittest.TestCase):
             q["cases"]["arm_capacity_half_threshold"]["failure_signature"]["static_proof"]["bounded_status"] = 4
         result = self.run_compare(mutate, both=True)
         self.assertEqual(result["outcome"], "PLATFORM_COMPARISON_FAILED")
+
+    def test_agreeing_fabricated_control_or_wrong_intervention_fails(self):
+        def false_adversarial(q, n):
+            entry = q["adversarial"]["external_support_hand_load_5pct"]
+            entry["signature"].update(expected="RECEIVING_HOLD_QUALIFIED", observed="RECEIVING_HOLD_QUALIFIED")
+            entry["diagnostics"][0]["outcome"] = "RECEIVING_HOLD_QUALIFIED"
+        def false_capacity(q, n):
+            q["cases"]["arm_capacity_half_threshold"]["intervention"]["modifier"][1] = .9
+        def false_witness(q, n):
+            q["cases"]["arm_capacity_half_threshold"]["failure_signature"]["arm_saturation"]["capacity"] = 1.
+        def false_platform(q, n):
+            q["receipt"]["platform"] = n["receipt"]["platform"] = "Linux-fixture"
+        for mutation in (false_adversarial, false_capacity, false_witness, false_platform):
+            with self.subTest(mutation=mutation.__name__):
+                self.assertEqual(self.run_compare(mutation, both=True)["outcome"], "PLATFORM_COMPARISON_FAILED")
 
     def test_invalid_tolerances_fail(self):
         from biosyngen_benchmark.negative_signature import compare_case_signatures

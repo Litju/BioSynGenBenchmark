@@ -90,7 +90,7 @@ def adversarial(frames, dt, verdict, nominal):
         signature = dict(version=SIGNATURE_VERSION, challenge=name, expected=expected, observed=r["outcome"],
                          reason_codes=failures[0]["reason_codes"] if failures else [r.get("reason")])
         out[name] = dict(expected=expected, observed=r["outcome"], reason=str(r.get("reason")),
-                         refused=adversarial_key(name, signature) is not None, signature=signature,
+                         refused=adversarial_key(name, signature, failures) is not None, signature=signature,
                          diagnostics=failures,
                          evidence={k: ev.get(k) for k in ("hand_support_impulse_ratio", "hand_support_share",
                                                           "hand_support_force_residual_ratio",
