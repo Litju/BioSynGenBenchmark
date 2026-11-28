@@ -30,6 +30,14 @@ class WorkflowStructure(unittest.TestCase):
             "tests.test_res624_scope",
             "tests.test_res624_platform_negative",
             "tests.test_res624_ci_separation",
+            "tests.test_res840_plates",
+            "tests.test_res840_cable",
+            "tests.test_res840_force_acquisition",
+            "tests.test_res840_observation_contract",
+            "tests.test_res840_mechanics_verifier",
+            "tests.test_res840_cable_reference",
+            "tests.test_res840_static_reference",
+            "tests.test_res840_lake_publication",
         ):
             with self.subTest(module=name):
                 self.assertIn(name, command)

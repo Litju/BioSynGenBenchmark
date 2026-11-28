@@ -214,7 +214,8 @@ def self_intersections(plant, tolerance_m=1e-4):
     return dict(pairs_checked=len(human)*(len(human)-1)//2, penetrating=hits, min_distance_m=float(worst))
 
 
-def certify(plant, actuator_scale=1.0, margin_m=CONTACT_MARGIN_M, *, prove_capacity_refusal=False):
+def certify(plant, actuator_scale=1.0, margin_m=CONTACT_MARGIN_M, *, prove_capacity_refusal=False,
+            include_witness=False):
     """Static equilibrium certificate of the current Human V2 configuration."""
     m, d = plant.model, plant.data
     shaft = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, "bar_shaft")
@@ -238,6 +239,8 @@ def certify(plant, actuator_scale=1.0, margin_m=CONTACT_MARGIN_M, *, prove_capac
         out.update(bounded_status=cert.get("bounded_status"), unbounded_status=cert.get("unbounded_status"))
     if "actuator_force" not in cert:
         return out
+    if include_witness:
+        out["equality_force"] = cert["equality_force"]
     forces = [np.asarray(f) for f in cert["contact_forces"]]
     bar = plant.body_id("barbell")
     on_bar = sum((f if c["body2"] == bar else -f) for f, c in zip(forces, keep) if bar in (c["body1"], c["body2"]))
@@ -270,8 +273,8 @@ def certify(plant, actuator_scale=1.0, margin_m=CONTACT_MARGIN_M, *, prove_capac
     return out
 
 
-def qualify_static(plant, actuator_scale=1.0, *, prove_capacity_refusal=False):
-    cert = certify(plant, actuator_scale, prove_capacity_refusal=prove_capacity_refusal)
+def qualify_static(plant, actuator_scale=1.0, *, prove_capacity_refusal=False, include_witness=False):
+    cert = certify(plant, actuator_scale, prove_capacity_refusal=prove_capacity_refusal, include_witness=include_witness)
     si = self_intersections(plant)
     if not cert["feasible"]:
         verdict = cert["code"]

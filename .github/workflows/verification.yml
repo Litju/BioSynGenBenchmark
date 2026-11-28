@@ -179,8 +179,16 @@ jobs:
           python-version: "3.12.10"
       - name: Install pinned spatial dependencies (MuJoCo Apache-2.0, not vendored)
         run: python -m pip install mujoco==3.3.7 scipy==1.17.1 numpy==2.4.4
-      - name: Spatial plant, receiving equilibria and independent oracle (fail on skip)
-        run: python -m scripts.require_spatial_checks tests.test_res618_anthropometry tests.test_res618_feet tests.test_res618_inertial_oracle tests.test_res618_fullbody tests.test_res618_v2_interface tests.test_res624_grasp_diagnosis tests.test_res624_contact_eligibility tests.test_res624_isolated_grasp tests.test_res624_receiving tests.test_res624_acceptance tests.test_res624_anthropometry tests.test_res624_angular_reference tests.test_res624_grasp_identity tests.test_res624_relative_pose tests.test_res624_scope tests.test_res624_platform_negative tests.test_res624_ci_separation
+      # The replay binds a clean source tree. Run before other gates write reports.
+      - name: RES-840 replay both observation replicas and verify all dispositions
+        run: python -m scripts.replay_spatial_hold_observations --run runs/i3/res840/working/ci
+      - name: Retain only the spatial observation summary
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: res840-observation-${{ matrix.os }}
+          path: runs/i3/res840/working/ci/summary.json
+      - name: Spatial plant, receiving and observation checks (fail on skip)
+        run: python -m scripts.require_spatial_checks tests.test_res618_anthropometry tests.test_res618_feet tests.test_res618_inertial_oracle tests.test_res618_fullbody tests.test_res618_v2_interface tests.test_res624_grasp_diagnosis tests.test_res624_contact_eligibility tests.test_res624_isolated_grasp tests.test_res624_receiving tests.test_res624_acceptance tests.test_res624_anthropometry tests.test_res624_angular_reference tests.test_res624_grasp_identity tests.test_res624_relative_pose tests.test_res624_scope tests.test_res624_platform_negative tests.test_res624_ci_separation tests.test_res840_plates tests.test_res840_cable tests.test_res840_force_acquisition tests.test_res840_observation_contract tests.test_res840_mechanics_verifier tests.test_res840_cable_reference tests.test_res840_static_reference tests.test_res840_lake_publication
       - name: RES-624 Gate B compiled collision-eligibility audit
         run: python -m scripts.res624_contact_audit --out runs/i3/res624/ci/gateB
       - name: RES-624 Gate C isolated contact-only two-hand grasp qualification
@@ -220,6 +228,12 @@ jobs:
           path: runs/i3/res624/platforms
       - name: Compare categorical verdicts exactly and numeric fields within declared tolerances
         run: python -m scripts.res624_compare_platforms --root runs/i3/res624/platforms --out runs/i3/res624/platforms/comparison.json
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: res840-observation-*
+          path: runs/i3/res840/working/platforms
+      - name: Compare spatial observation dispositions across platforms
+        run: python -m scripts.replay_spatial_hold_observations --compare runs/i3/res840/working/platforms
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
