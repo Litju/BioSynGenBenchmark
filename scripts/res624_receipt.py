@@ -88,13 +88,20 @@ def model_identity(plant):
               "actuator_forcerange", "actuator_ctrlrange", "actuator_gainprm", "actuator_biasprm",
               "actuator_gear", "dof_armature", "dof_damping", "eq_data")
     h = hashlib.sha256()
+    exact = hashlib.sha256()
     for field in fields:
         values = np.ascontiguousarray(getattr(m, field), dtype="<f8")
         if not np.isfinite(values).all():
             raise ValueError(f"nonfinite compiled model field: {field}")
-        h.update(f"{field}:{values.shape}\0".encode("ascii"))
-        h.update(values.tobytes())
-    return dict(parameter_set_sha256=h.hexdigest(), nbody=int(m.nbody), ngeom=int(m.ngeom), nu=int(m.nu),
+        header = f"{field}:{values.shape}\0".encode("ascii")
+        payload = values.tobytes()
+        h.update(header)
+        h.update(payload)
+        if field != "geom_quat":
+            exact.update(header)
+            exact.update(payload)
+    return dict(parameter_set_sha256=h.hexdigest(), exact_parameter_set_sha256=exact.hexdigest(),
+                geom_quat=m.geom_quat.tolist(), nbody=int(m.nbody), ngeom=int(m.ngeom), nu=int(m.nu),
                 declared_spec=asdict(plant.spec),
                 declared_mjcf_sha256=hashlib.sha256(build_mjcf_v2(plant.spec).encode("utf-8")).hexdigest(),
                 actuator_capacity_nm={name: capacity for name, _, capacity in plant.actuated},

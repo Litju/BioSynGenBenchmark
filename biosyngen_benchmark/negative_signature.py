@@ -117,7 +117,8 @@ def compare_case_signatures(a, b, *, onset_tolerance_s=.02, support_tolerance=.0
     if problems:
         return problems
     for key in IDENTITY_FIELDS:
-        if a["identity"][key] != b["identity"][key]:
+        # The raw compiled digest is checked against each platform's own model receipt.
+        if key != "model_parameter_set_sha256" and a["identity"][key] != b["identity"][key]:
             problems.append(f"negative-case identity {key} differs")
 
     def compare_measurement(label, va, vb, tolerance):

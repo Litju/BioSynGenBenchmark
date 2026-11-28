@@ -48,7 +48,14 @@ class ReceivingGates(unittest.TestCase):
                 getattr(plant.model, field).flat[-1] += 1
                 observed = model_identity(plant)
                 self.assertNotEqual(observed["parameter_set_sha256"], expected["parameter_set_sha256"])
+                self.assertNotEqual(observed["exact_parameter_set_sha256"], expected["exact_parameter_set_sha256"])
                 self.assertEqual(observed["declared_mjcf_sha256"], expected["declared_mjcf_sha256"])
+        plant = HumanV2Plant.build()
+        plant.model.geom_quat[1, 0] = np.nextafter(plant.model.geom_quat[1, 0], np.inf)
+        observed = model_identity(plant)
+        self.assertNotEqual(observed["parameter_set_sha256"], expected["parameter_set_sha256"])
+        self.assertEqual(observed["exact_parameter_set_sha256"], expected["exact_parameter_set_sha256"])
+        self.assertNotEqual(observed["geom_quat"], expected["geom_quat"])
         plant = HumanV2Plant.build()
         plant.model.opt.timestep *= .5
         self.assertNotEqual(model_identity(plant)["solver"], expected["solver"])

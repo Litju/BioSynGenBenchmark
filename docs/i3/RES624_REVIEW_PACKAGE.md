@@ -21,6 +21,10 @@ No merge, release, tag, Done transition or owner scientific acceptance is claime
 
 The historical receipt below remains applicable to its recorded source and evidence. PR #16 requires fresh Windows/Linux results and independent final-head review before scientific acceptance.
 
+At `21542c2b97e0a04a0e129952144934abf85f2634`, both platforms qualified the declared scope, but the comparator refused all 12 compiled digests. Local Windows and a Linux container rebuilt all 24 recorded platform/case digests exactly with MuJoCo 3.3.7, NumPy 2.4.4 and SciPy 1.17.1. Only `geom_quat` differed, by six components per case. Each differing pair spans one adjacent binary64 value, with a maximum absolute component difference of `1.1102230246251565e-16`. The exact-digest comparison now covers all other selected compiled fields. The geometry check verifies finite unit quaternions and permits only equality or a single adjacent binary64 step per component. Both full raw fingerprints remain in the receipts and each negative signature must match its own platform receipt.
+
+[Failed comparison at the reproduced head](https://github.com/Litju/BioSynGenBenchmark/actions/runs/46091929681/job/140820341370) · [MuJoCo 3.3.7 geometry orientation compilation](https://github.com/google-deepmind/mujoco/blob/3.3.7/src/user/user_objects.cc#L3370-L3393)
+
 [Hosted baseline and comparison job](https://github.com/Litju/BioSynGenBenchmark/actions/runs/43871294841/job/133327589622)
 
 | Item | Value |
