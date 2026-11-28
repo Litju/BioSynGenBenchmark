@@ -53,10 +53,12 @@ def negative_case(name, receipt):
 def adversarial():
     from biosyngen_benchmark.negative_signature import ADVERSARIAL_EXPECTATIONS, SIGNATURE_VERSION
 
-    return {name: dict(signature=dict(version=SIGNATURE_VERSION, challenge=name, expected=category,
+    controls = {name: dict(signature=dict(version=SIGNATURE_VERSION, challenge=name, expected=category,
                                       observed=category, reason_codes=[reason]),
                        diagnostics=[dict(outcome=category, reason_codes=[reason], reason=[(reason, "proximal_pad", 7.4)])])
             for name, (category, reason) in ADVERSARIAL_EXPECTATIONS.items()}
+    controls["hand_frames_ramp_5deg"]["signature"]["rotation_witness"] = dict(side="r", t_s=.22, limit=2., value=2.01)
+    return controls
 
 
 def report(platform="Linux-fixture"):
@@ -245,6 +247,17 @@ class NegativeSignatureComparison(unittest.TestCase):
                 observed="GRASP_UNSUPPORTED", reason_codes=["CONTACT_SITE_SLIP_EXCEEDS_GRIP"])
         r = self.run_compare(mutate)
         self.assertEqual(r["outcome"], "PLATFORM_COMPARISON_FAILED")
+
+    def test_hand_frame_ramp_requires_rotation_witness_across_primary_reasons(self):
+        def axial_slip(q, n):
+            entry = q["adversarial"]["hand_frames_ramp_5deg"]
+            entry["signature"]["reason_codes"] = entry["diagnostics"][0]["reason_codes"] = ["AXIAL_SLIP_EXCEEDS_GRIP"]
+        self.assertEqual(self.run_compare(axial_slip)["outcome"], "PLATFORMS_CONSISTENT")
+
+        def no_rotation_witness(q, n):
+            axial_slip(q, n)
+            q["adversarial"]["hand_frames_ramp_5deg"]["signature"].pop("rotation_witness")
+        self.assertEqual(self.run_compare(no_rotation_witness, both=True)["outcome"], "PLATFORM_COMPARISON_FAILED")
 
     def test_valid_nominal_numeric_differences_pass(self):
         r = self.run_compare(lambda q, n: q["cases"]["nominal_2s"]["evidence"].update(
