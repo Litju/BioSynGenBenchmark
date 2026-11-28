@@ -29,7 +29,8 @@ import sys
 from pathlib import Path
 
 from biosyngen_benchmark.negative_signature import (
-    CAPACITY, RELEASE, REQUIRED_ADVERSARIAL_CODES, REQUIRED_EVENTS, adversarial_key, compare_case_signatures, finite_number,
+    ADVERSARIAL_EXPECTATIONS, CAPACITY, CAPACITY_SCALE, RELEASE, REQUIRED_EVENTS,
+    adversarial_key, compare_case_signatures, finite_number,
 )
 from scripts.res624_receipt import EVALUATOR, runtime_source_sha256, source_identity
 
@@ -80,8 +81,9 @@ def compare(root):
 
 def _compare(root):
     plats = sorted(p.name.removeprefix("human-v2-receiving-") for p in Path(root).glob("human-v2-receiving-*"))
-    if len(plats) != 2:
-        return dict(outcome="PLATFORM_COMPARISON_FAILED", reason=f"expected two platform artifacts, found {plats}")
+    systems = {"ubuntu-24.04": "Linux-", "windows-latest": "Windows-"}
+    if set(plats) != systems.keys():
+        return dict(outcome="PLATFORM_COMPARISON_FAILED", reason=f"expected Ubuntu and Windows artifacts, found {plats}")
     a, b = plats
     problems, deltas = [], {}
     qa, qb = (load(root, "qualification/receiving_qualification.json", p) for p in plats)
@@ -90,6 +92,9 @@ def _compare(root):
     for plat, q, n in ((a, qa, na), (b, qb, nb)):
         problems.extend(source_problems(f"{plat} qualification", q.get("receipt"), canonical, permitted))
         problems.extend(source_problems(f"{plat} numerical verification", n.get("receipt"), canonical, permitted))
+        for evidence in (q, n):
+            if not str((evidence.get("receipt") or {}).get("platform")).startswith(systems[plat]):
+                problems.append(f"{plat} artifact platform does not match its receipt")
     if problems:
         return dict(outcome="PLATFORM_COMPARISON_FAILED", platforms=plats, problems=problems)
     for key in ("head", "mujoco", "scipy", "numpy"):
@@ -110,6 +115,10 @@ def _compare(root):
         ia, ib = ca.get("intervention"), cb.get("intervention")
         if not isinstance(ia, dict) or not isinstance(ib, dict) or ia.keys() != {"modifier", "duration_s", "controls"} or ia != ib:
             problems.append(f"{name} intervention missing or differs")
+        if name == CAPACITY and ia != {"modifier": ["arm_capacity", CAPACITY_SCALE], "duration_s": 1.0, "controls": {}}:
+            problems.append(f"{name} intervention does not match the preregistered capacity challenge")
+        if name == RELEASE and ia != {"modifier": None, "duration_s": 2.0, "controls": {"release_at_s": 1.0}}:
+            problems.append(f"{name} intervention does not match the preregistered release challenge")
         if ca.get("expectation_met") is not True or cb.get("expectation_met") is not True:
             problems.append(f"{name} qualification expectation failed or missing")
         negative = name in REQUIRED_EVENTS
@@ -132,6 +141,15 @@ def _compare(root):
                     problems.append(f"{plat} {name} negative identity does not match its qualification receipt")
                 elif name == CAPACITY and c.get("static_verdict") != "ACTUATOR_INFEASIBLE":
                     problems.append(f"{plat} {name} static verdict does not establish actuator infeasibility")
+                elif name == CAPACITY:
+                    witness = signature.get("arm_saturation") or {}
+                    actuator = witness.get("actuator")
+                    nominal = receipt["models"]["nominal_2s"]["actuator_capacity_nm"].get(actuator)
+                    reduced = model["actuator_capacity_nm"].get(actuator)
+                    if not finite_number(nominal) or not finite_number(reduced) or not (
+                        witness.get("capacity") == reduced == nominal*CAPACITY_SCALE
+                    ):
+                        problems.append(f"{plat} {name} saturation capacity does not match the declared intervention")
                 elif name == RELEASE and signature.get("commanded_transition_s") != c["intervention"]["controls"].get("release_at_s"):
                     problems.append(f"{plat} {name} release command does not match its qualification receipt")
             fa = (ca.get("failure_signature") or {}).get("first_event") or {}
@@ -158,15 +176,16 @@ def _compare(root):
                         problems.append(f"{name}.{k} differs by {d:.3e} > {tol}")
                 else:
                     problems.append(f"{name}.{k} missing or nonfinite")
-    adversarial_names = set(qa.get("adversarial", {})) | set(qb.get("adversarial", {})) | REQUIRED_ADVERSARIAL_CODES.keys()
+    adversarial_names = set(qa.get("adversarial", {})) | set(qb.get("adversarial", {})) | ADVERSARIAL_EXPECTATIONS.keys()
     for name in sorted(adversarial_names):
         aa = (qa.get("adversarial") or {}).get(name)
         ab = (qb.get("adversarial") or {}).get(name)
         if aa is None or ab is None:
             problems.append(f"adversarial {name} missing on one platform")
             continue
-        ka, kb = adversarial_key(name, aa.get("signature")), adversarial_key(name, ab.get("signature"))
-        if ka is None or kb is None or ka != kb or not aa.get("diagnostics") or not ab.get("diagnostics"):
+        ka = adversarial_key(name, aa.get("signature"), aa.get("diagnostics"))
+        kb = adversarial_key(name, ab.get("signature"), ab.get("diagnostics"))
+        if ka is None or kb is None or ka != kb:
             problems.append(f"adversarial {name} mechanism missing or differs: {ka} vs {kb}")
     if na["checks"] != nb["checks"] or not na["checks"] or any(v is not True for v in na["checks"].values()):
         problems.append("numerical-verification checks failed, missing or differ")

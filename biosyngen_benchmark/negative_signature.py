@@ -7,10 +7,32 @@ SIGNATURE_VERSION = "RES624_FAILURE_SIGNATURE_V2"
 RELEASE = "finger_release_at_1s"
 CAPACITY = "arm_capacity_half_threshold"
 REQUIRED_EVENTS = {RELEASE: ("GRASP_SLIP", "CONTACT_LOST"), CAPACITY: ("ACTUATOR_INFEASIBLE", "CAPACITY")}
-REQUIRED_ADVERSARIAL_CODES = {
-    "declared_friction_violated": "OUTSIDE_FRICTION_CONE",
-    "forged_pad_body_identity": "GRASP_BODY_GEOM_MISMATCH",
-    "forged_pad_contact_point": "CONTACT_POINT_OFF_REGISTERED_INTERFACE",
+CAPACITY_SCALE = 0.0712890625
+ARM_SUFFIXES = ("_sh_flex", "_sh_abd", "_sh_rot", "_elbow_flex", "_forearm_sup", "_wrist_flex", "_wrist_dev",
+                "_girdle_elev", "_girdle_prot")
+ADVERSARIAL_EXPECTATIONS = {
+    "actuator_capacity_exceeded": ("ACTUATOR_INFEASIBLE", "CAPACITY"),
+    "bar_axial_slip_5mm": ("GRASP_SLIP", "AXIAL_SLIP_EXCEEDS_GRIP"),
+    "bar_tilt_10deg_zero_translation": ("NUMERICAL_NOT_QUALIFIED", "ANGULAR_ATTITUDE_REFERENCE_MISMATCH"),
+    "declared_friction_violated": ("CONTACT_INADMISSIBLE", "OUTSIDE_FRICTION_CONE"),
+    "external_support_hand_load_5pct": ("GRASP_UNSUPPORTED", "INSUFFICIENT_HAND_SUPPORT"),
+    "forearm_relabelled_support": ("GRASP_UNSUPPORTED", "INSUFFICIENT_HAND_SUPPORT"),
+    "forged_pad_body_identity": ("GRASP_IDENTITY_UNADMISSIBLE", "GRASP_BODY_GEOM_MISMATCH"),
+    "forged_pad_contact_point": ("GRASP_IDENTITY_UNADMISSIBLE", "CONTACT_POINT_OFF_REGISTERED_INTERFACE"),
+    "hand_contacts_deleted": ("NUMERICAL_NOT_QUALIFIED", "BAR_BALANCE_OPEN_UNDECLARED_LOAD"),
+    "hand_frames_ramp_5deg": ("GRASP_SLIP", "BAR_MOVED_IN_HAND"),
+    "incorrect_bar_inertia": ("NUMERICAL_NOT_QUALIFIED", "ANGULAR_MOMENTUM_REFERENCE_MISMATCH"),
+    "misassigned_contact_moment": ("NUMERICAL_NOT_QUALIFIED", "ANGULAR_MOMENTUM_REFERENCE_MISMATCH"),
+    "non_foot_floor_contact": ("RECEIVING_UNSTABLE", "NON_FOOT_FLOOR_CONTACT"),
+    "reversed_hand_forces": ("NUMERICAL_NOT_QUALIFIED", "BAR_BALANCE_OPEN_UNDECLARED_LOAD"),
+    "right_grip_zero_load_left_carries_all": ("GRASP_NOT_BILATERAL", "UNILATERAL_OR_NON_LOAD_BEARING_HAND"),
+    "right_hand_frame_10deg_offset": ("GRASP_SLIP", "HAND_FRAME_GRIP_AXIS_MISALIGNED"),
+    "segment_only_no_grasp_contact": ("GRASP_GEOMETRY_INFEASIBLE", "NO_PERMITTED_GRASP_CONTACT"),
+    "static_not_certified": ("STATIC_NOT_CERTIFIED", "STATIC_GRASP_INFEASIBLE"),
+    "thigh_relabelled_support": ("GRASP_UNSUPPORTED", "INSUFFICIENT_HAND_SUPPORT"),
+    "torso_relabelled_support": ("GRASP_UNSUPPORTED", "INSUFFICIENT_HAND_SUPPORT"),
+    "undeclared_bar_support": ("NUMERICAL_NOT_QUALIFIED", "BAR_BALANCE_OPEN_UNDECLARED_LOAD"),
+    "unilateral_support_left_only": ("GRASP_NOT_BILATERAL", "UNILATERAL_OR_NON_LOAD_BEARING_HAND"),
 }
 IDENTITY_FIELDS = ("head", "mujoco", "scipy", "numpy", "evaluator", "model_parameter_set_sha256", "controller")
 PREFIX_METRICS = ("duration_s", "support_ratio", "bar_displacement_m")
@@ -37,9 +59,15 @@ def case_signature_problems(name, sig):
     if not isinstance(identity, dict) or any(not identity.get(k) for k in IDENTITY_FIELDS):
         return ["negative case source or model identity missing"]
     diagnostics = sig.get("diagnostics")
-    if (not isinstance(diagnostics, dict) or not diagnostics.get("failures")
-            or not isinstance(diagnostics.get("first_events"), list) or event not in diagnostics["first_events"]):
+    failures = diagnostics.get("failures") if isinstance(diagnostics, dict) else None
+    events = diagnostics.get("first_events") if isinstance(diagnostics, dict) else None
+    if (not isinstance(failures, list) or not isinstance(events, list)
+            or not any(isinstance(f, dict) and (f.get("outcome"), f.get("reason")) == REQUIRED_EVENTS[name] for f in failures)
+            or event not in events
+            or any(not isinstance(e, dict) or not valid_time(e.get("t_s")) for e in events)):
         return ["raw failure diagnostics missing"]
+    if any((e.get("code"), e.get("reason")) == REQUIRED_EVENTS[name] and e["t_s"] < event["t_s"] for e in events):
+        return ["required event is not the first observed event of its kind"]
     prefix = sig.get("qualified_prefix")
     if not isinstance(prefix, dict) or not valid_time(prefix.get("duration_s")):
         return ["pre-failure state missing"]
@@ -56,7 +84,7 @@ def case_signature_problems(name, sig):
         witness = sig.get("arm_saturation")
         if (not valid_time(saturation) or saturation > event["t_s"]
                 or not isinstance(witness, dict) or witness.get("t_s") != saturation
-                or not isinstance(witness.get("actuator"), str) or not witness["actuator"]
+                or not isinstance(witness.get("actuator"), str) or not witness["actuator"].endswith(ARM_SUFFIXES)
                 or not finite_number(witness.get("force")) or not valid_time(witness.get("capacity"))
                 or witness["capacity"] <= 0 or abs(witness["force"]) < witness["capacity"]*(1-1e-9)
                 or prefix != {"duration_s": 0.0, "outcome": "STATIC_ACTUATOR_INFEASIBLE"}):
@@ -64,7 +92,7 @@ def case_signature_problems(name, sig):
         return []
     transition = sig.get("commanded_transition_s")
     loss = sig.get("contact_loss_s")
-    if (not valid_time(transition) or not valid_time(loss) or not transition <= event["t_s"] <= loss):
+    if (not valid_time(transition) or not valid_time(loss) or not transition <= event["t_s"] == loss):
         return ["contact loss missing or inconsistent with the release command"]
     if (prefix.get("outcome") != "RECEIVING_HOLD_QUALIFIED"
             or any(not valid_time(prefix.get(k)) for k in PREFIX_METRICS)
@@ -112,15 +140,15 @@ def compare_case_signatures(a, b, *, onset_tolerance_s=.02, support_tolerance=.0
     return problems
 
 
-def adversarial_key(name, sig):
+def adversarial_key(name, sig, diagnostics):
+    expected = ADVERSARIAL_EXPECTATIONS.get(name)
     if (not isinstance(sig, dict) or sig.get("version") != SIGNATURE_VERSION or sig.get("challenge") != name
-            or not isinstance(sig.get("expected"), str) or not sig["expected"]
-            or sig.get("observed") != sig["expected"]):
+            or expected is None or sig.get("expected") != expected[0] or sig.get("observed") != expected[0]):
         return None
     codes = sig.get("reason_codes")
-    if not isinstance(codes, list) or not codes or any(not isinstance(code, str) or not code for code in codes):
+    if (not isinstance(codes, list) or expected[1] not in codes
+            or any(not isinstance(code, str) or not code for code in codes)
+            or not isinstance(diagnostics, list) or not diagnostics or not isinstance(diagnostics[0], dict)
+            or diagnostics[0].get("outcome") != expected[0] or diagnostics[0].get("reason_codes") != codes):
         return None
-    required = REQUIRED_ADVERSARIAL_CODES.get(name)
-    if required is not None:
-        return (sig["expected"], required) if required in codes else None
-    return sig["expected"], tuple(sorted(set(codes)))
+    return expected

@@ -53,7 +53,7 @@ class PlatformComparison(unittest.TestCase):
         from scripts.res624_compare_platforms import compare
         with tempfile.TemporaryDirectory() as t:
             for plat in ("ubuntu-24.04", "windows-latest"):
-                q, n = report()
+                q, n = report("Windows-fixture" if plat == "windows-latest" else "Linux-fixture")
                 if mutate and plat == "windows-latest":
                     mutate(q, n)
                 d = Path(t)/f"human-v2-receiving-{plat}"
