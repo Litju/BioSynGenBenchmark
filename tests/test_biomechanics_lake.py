@@ -140,5 +140,40 @@ class LakeTests(unittest.TestCase):
             self.publish()
 
 
+    def test_result_bundle_custody_and_lineage(self):
+        from biosyngen_benchmark.lake_results import verify_result
+
+        self.publish()
+        output = self.root / "result-custody-test"
+        output.mkdir()
+        payload = b"neutral test receipt bytes"
+        (output / "receipt.txt").write_bytes(payload)
+        receipt_sha = lake.digest(payload)
+        specification = self.record("AnalysisSpecification", package=self.sha,
+                                    method_configuration="1" * 64, import_profile="2" * 64)
+        attempt = self.record(
+            "AnalysisAttemptReceipt", attempt_id="test-attempt",
+            analysis_specification=lake.digest(lake.canonical(specification)), consumer_commit="3" * 40,
+            native_build="4" * 64, import_receipt=receipt_sha, native_receipt=receipt_sha, reopen_receipt=receipt_sha,
+        )
+        bundle = self.record(
+            "ResultBundleManifest", dataset_manifest=lake.digest(lake.canonical(self.dataset)),
+            package=self.sha, acquisition_id=self.package["acquisition_id"],
+            attempt=lake.digest(lake.canonical(attempt)), consumed=[lake.digest(self.content)],
+            artifacts=[dict(path="receipt.txt", sha256=receipt_sha, bytes=len(payload),
+                            media_type="text/plain", role="test-receipt")],
+        )
+        self.assertEqual(verify_result(self.lake, "pilot", "1", output, bundle, specification, attempt)["status"],
+                         "VERIFIED_RESULT_CUSTODY")
+        for field, replacement in (("dataset_manifest", "0" * 64), ("consumed", ["0" * 64]),
+                                   ("acquisition_id", "wrong-acquisition"), ("attempt", "0" * 64)):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "result"):
+                verify_result(self.lake, "pilot", "1", output, dict(bundle, **{field: replacement}),
+                              specification, attempt)
+        (output / "receipt.txt").write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "artifact inventory"):
+            verify_result(self.lake, "pilot", "1", output, bundle, specification, attempt)
+
+
 if __name__ == "__main__":
     unittest.main()
