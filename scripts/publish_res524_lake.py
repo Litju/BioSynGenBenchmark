@@ -73,8 +73,11 @@ def publish(lake, run, handoff_sha, replica_a, replica_b, version):
             )
             provenance_sha = digest(canonical(provenance))
             sync = case["expected_consumer"]["synchronization"]
+            profile, profile_version = case["source_profile"]
+            if not profile.endswith(f"-{profile_version}"):
+                profile = f"{profile}-{profile_version}"
             package = record("SourcePackageManifest", acquisition_id=acquisition_id,
-                             profile="-".join(map(str, case["source_profile"])), generation_receipt=provenance_sha,
+                             profile=profile, generation_receipt=provenance_sha,
                              disposition="DEVELOPMENT_BOUNDED_CAPTURE" if sync == BOUNDED else sync,
                              artifacts=artifacts)
             package_ids.append(digest(canonical(package)))
