@@ -1,7 +1,7 @@
 import unittest
 
 from biosyngen_benchmark.lake import canonical
-from scripts.publish_res524_lake import geometry_witness
+from scripts.publish_res524_lake import BOUNDED, SLACK_REFUSAL, geometry_witness, require_slack_disposition
 
 
 class GuideWitnessPublicationTests(unittest.TestCase):
@@ -23,3 +23,14 @@ class GuideWitnessPublicationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unexpected"):
             geometry_witness(dict(case, protocol="deadlift"), manifest)
         self.assertIsNone(geometry_witness(dict(case, protocol="deadlift", geometry_witness=None), manifest))
+
+    def test_slack_is_admitted_only_as_negative_evidence(self):
+        generated = dict(case_id="control", protocol="deadlift")
+        checked = dict(generated, source_integrity="PASS", model_reference_status="MODEL_REFERENCE_QUALIFIED",
+                       synchronization=BOUNDED, full_case_status="NOT_FULL_CASE_QUALIFIED",
+                       geometry=dict(status=SLACK_REFUSAL, refusal="SLACK_CABLE_VERTICAL_RECONSTRUCTION_REFUSED"))
+        require_slack_disposition(checked, generated)
+        for changes in ({"full_case_status": "FULL_CASE_QUALIFIED"}, {"geometry": {"status": "PASS"}},
+                        {"case_id": "different"}):
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, "disposition mismatch"):
+                require_slack_disposition(dict(checked, **changes), generated)

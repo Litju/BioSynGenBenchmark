@@ -6,7 +6,10 @@ import tempfile
 
 from biosyngen_benchmark.paired_source import verify_source
 from biosyngen_benchmark.lake import Lake, VERSION, canonical, digest, fingerprint, guarded, require
-from scripts.seal_res524_pilot import BOUNDED, EXPECTED, read, verify_execution
+from scripts.execute_res524_pilot import SLACK
+from scripts.seal_res524_pilot import BOUNDED, EXPECTED, inventory, read, verify_execution
+
+SLACK_REFUSAL = "NOT_EVALUABLE_SLACK_CABLE_REFUSED"
 
 
 def record(kind, **fields):
@@ -46,6 +49,49 @@ def source_cases(run, authority, digest_a, digest_b):
 
 def publish(lake, run, handoff_sha, replica_a, replica_b, version):
     first, consumer, handoff = source_cases(run, handoff_sha, replica_a, replica_b)
+    result = publish_cases(lake, first, consumer, handoff, "res524-planar-development", version)
+    return dict(result, planar_handoff_sha256=handoff_sha)
+
+
+def require_slack_disposition(checked, generated):
+    require(checked["case_id"] == generated["case_id"]
+            and checked["protocol"] == generated["protocol"] == "deadlift"
+            and checked["source_integrity"] == "PASS"
+            and checked["model_reference_status"] == "MODEL_REFERENCE_QUALIFIED"
+            and checked["synchronization"] == BOUNDED
+            and checked["full_case_status"] == "NOT_FULL_CASE_QUALIFIED"
+            and checked["geometry"]["status"] == SLACK_REFUSAL
+            and checked["geometry"]["refusal"] == "SLACK_CABLE_VERTICAL_RECONSTRUCTION_REFUSED",
+            "slack control disposition mismatch")
+
+
+def publish_slack(lake, run, replica_a, replica_b, version):
+    first = verify_execution(run, "a", replica_a, SLACK)
+    second = verify_execution(run, "b", replica_b, SLACK)
+    require(first["execution_id"] != second["execution_id"] and all(first[key] == second[key] for key in
+            ("runtime", "executables", "launcher_sha256", "inventory_sha256", "verification_sha256")),
+            "slack control execution mismatch")
+    a, b = guarded(run / "replica-a"), guarded(run / "replica-b")
+    namespaces = ("SOURCE", "DIAGNOSTICS", "TRUTH")
+    files = inventory(a, namespaces)
+    require(files == inventory(b, namespaces) and {name: item["sha256"] for name, item in files.items()}
+            == read(a / "inventory.json"), "slack control replay mismatch")
+    checked, = read(run / "verification-a.json")["cases"]
+    generated, = first["cases"]
+    require_slack_disposition(checked, generated)
+    name = checked["case_id"]
+    manifest = read(a / "SOURCE" / name / "manifest.json")
+    case = dict(
+        case_id=name, protocol="deadlift", geometry_witness=None, source_manifest_sha256=generated["source_manifest_sha256"],
+        verified_source=checked["source"], source_profile=[manifest["profile_id"], manifest["profile_version"]],
+        native_timebases={key: manifest[f"{key}_stream"]["timebase"] for key in ("force", "lpt")},
+        acquisition_profile=read(a / "run.json")["config"], expected_consumer={"synchronization": BOUNDED},
+        disposition=SLACK_REFUSAL,
+    )
+    return publish_cases(lake, first, a, {"cases": [case], "files": files}, "res524-slack-negative", version)
+
+
+def publish_cases(lake, first, consumer, handoff, dataset_id, version):
     execution_id = first["execution_id"]
     with tempfile.TemporaryDirectory(dir=lake.root / "staging/producer") as folder:
         submissions = []
@@ -59,6 +105,11 @@ def publish(lake, run, handoff_sha, replica_a, replica_b, version):
             manifest_sha = fingerprint(source / "manifest.json")[0]
             require(manifest_sha == case["source_manifest_sha256"], "planar SOURCE manifest changed")
             witness = geometry_witness(case, manifest_sha)
+            evidence_path = "DIAGNOSTICS/geometry_witness.json"
+            if case.get("disposition") == SLACK_REFUSAL:
+                witness = canonical({"source_manifest_sha256": manifest_sha, "status": SLACK_REFUSAL,
+                                     "refusal": "SLACK_CABLE_VERTICAL_RECONSTRUCTION_REFUSED"})
+                evidence_path = "DIAGNOSTICS/slack_refusal.json"
             capture_path = f"DIAGNOSTICS/{name}/capture_authority.json"
             capture = guarded(consumer / capture_path)
             require(verify_source(source, read(capture), bundle_root=consumer) == case["verified_source"],
@@ -78,10 +129,9 @@ def publish(lake, run, handoff_sha, replica_a, replica_b, version):
                 artifacts.append(dict(path=path, sha256=found[0], bytes=found[1], media_type=mime,
                                       role="capture" if original == capture_path else "native-source"))
             if witness is not None:
-                path = "DIAGNOSTICS/geometry_witness.json"
-                with (view / path).open("xb") as stream:
+                with (view / evidence_path).open("xb") as stream:
                     stream.write(witness)
-                artifacts.append(dict(path=path, sha256=digest(witness), bytes=len(witness),
+                artifacts.append(dict(path=evidence_path, sha256=digest(witness), bytes=len(witness),
                                       media_type="application/json", role="geometry-witness"))
                 artifacts.sort(key=lambda item: item["path"])
             acquisition_id = f"{execution_id}-{name}"
@@ -103,26 +153,31 @@ def publish(lake, run, handoff_sha, replica_a, replica_b, version):
                 profile = f"{profile}-{profile_version}"
             package = record("SourcePackageManifest", acquisition_id=acquisition_id,
                              profile=profile, generation_receipt=provenance_sha,
-                             disposition="DEVELOPMENT_BOUNDED_CAPTURE" if sync == BOUNDED else sync,
+                             disposition=case.get("disposition", "DEVELOPMENT_BOUNDED_CAPTURE" if sync == BOUNDED else sync),
                              artifacts=artifacts)
             package_ids.append(digest(canonical(package)))
             submissions.append((view, package, provenance, provenance_sha))
-        dataset = record("DatasetManifest", dataset_id="res524-planar-development", version=version,
+        dataset = record("DatasetManifest", dataset_id=dataset_id, version=version,
                          packages=package_ids)
-        return dict(dataset=dataset, dataset_sha256=lake.publish_source(dataset, submissions),
-                    planar_handoff_sha256=handoff_sha)
+        return dict(dataset=dataset, dataset_sha256=lake.publish_source(dataset, submissions))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lake-root", required=True, type=Path)
     parser.add_argument("--run", required=True, type=Path)
-    parser.add_argument("--handoff", required=True)
+    authorization = parser.add_mutually_exclusive_group(required=True)
+    authorization.add_argument("--handoff")
+    authorization.add_argument("--slack", action="store_true")
     parser.add_argument("--execution-a", required=True)
     parser.add_argument("--execution-b", required=True)
     parser.add_argument("--version", required=True)
     args = parser.parse_args()
-    result = publish(Lake(args.lake_root), args.run, args.handoff, args.execution_a, args.execution_b, args.version)
+    lake = Lake(args.lake_root)
+    if args.slack:
+        result = publish_slack(lake, args.run, args.execution_a, args.execution_b, args.version)
+    else:
+        result = publish(lake, args.run, args.handoff, args.execution_a, args.execution_b, args.version)
     print(canonical(result).decode("ascii"), end="")
 
 

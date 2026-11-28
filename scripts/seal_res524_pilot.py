@@ -10,7 +10,7 @@ import re
 import shutil
 
 from biosyngen_benchmark.paired_source import digest, require, strict_json, verify_source
-from scripts.execute_res524_pilot import COMMIT, CONFIG_SHA, CONTRACT, COUNT, SEED, TREE
+from scripts.execute_res524_pilot import COMMIT, CONFIG_SHA, CONTRACT, PILOT, TREE
 
 BOUNDED = "BOUNDED_CAPTURE_MAPPING"
 REFUSED = "REFUSED_UNBOUNDED_SAMPLE_JITTER"
@@ -74,14 +74,14 @@ def guide_witness(source, reference, manifest, notes):
             "scope": "IDEAL_CONSTRAINED_APPARATUS_ONLY"}
 
 
-def verify_execution(root, replica, expected_sha):
+def verify_execution(root, replica, expected_sha, identity=PILOT):
     receipt = root / f"execution-{replica}.json"
     require(re.fullmatch(r"[0-9a-f]{64}", expected_sha) and receipt.is_file()
             and digest(receipt) == expected_sha, "PILOT_TRUSTED_EXECUTION_RECEIPT_MISMATCH")
     record = read(receipt)
-    require((record["contract"], record["replica"], record["generator_commit"], record["generator_tree"],
-             record["config_sha256"], record["base_seed"], record["count"]) ==
-            (CONTRACT, replica, COMMIT, TREE, CONFIG_SHA, SEED, COUNT), "PILOT_EXECUTION_IDENTITY_MISMATCH")
+    require((record["replica"], record["generator_commit"], record["generator_tree"]) == (replica, COMMIT, TREE)
+            and (record["contract"], record["config_sha256"], record["base_seed"], record["count"]) == identity,
+            "PILOT_EXECUTION_IDENTITY_MISMATCH")
     target = root / f"replica-{replica}"
     for path, key in ((target / "run.json", "run_sha256"), (target / "inventory.json", "inventory_sha256"),
                       (root / f"verification-{replica}.json", "verification_sha256")):

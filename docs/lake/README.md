@@ -82,3 +82,12 @@ supplied file hashes must match the evaluation receipt. Evaluator objects and
 the finalization marker under `evaluations/protected` require evaluator ACLs.
 Neither command confers scientific acceptance. Retries with identical content
 are idempotent. Changed content under the same identity is refused.
+
+The separately identified `res524-slack-negative/1` packages the deadlift
+slack control from two independently launched, pinned executions. Generate
+with `scripts.execute_res524_pilot --slack` in a fresh run directory containing
+the historical slack configuration as `pilot.json`. Publish with
+`scripts.publish_res524_lake --slack` and both exact execution receipt hashes.
+The source-bound `DIAGNOSTICS/slack_refusal.json` records the independently
+verified vertical-reconstruction refusal. Bounded synchronization is a
+separate disposition.
