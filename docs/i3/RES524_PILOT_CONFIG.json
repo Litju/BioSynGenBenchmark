@@ -1,0 +1,1 @@
+{"schema_id":"BSMB-CORPUS-CONFIG-1.0","parameters":{},"cases":[{"protocol":"guided_vertical"},{"protocol":"deadlift"},{"protocol":"guided_vertical","parameters":{"jitter_sd_s":0.000005}}]}
