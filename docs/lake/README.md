@@ -19,7 +19,7 @@ python -m scripts.biomechanics_lake --root E:/Data/Lake/Biomechanics reconcile
 
 Use `publish-source` with a canonical dataset record and one `--case SOURCE_ROOT PACKAGE RECEIPT TRUSTED_RECEIPT_SHA` per acquisition. SOURCE_ROOT is a case view containing the original SOURCE and optional DIAGNOSTICS directories. Obtain the receipt SHA from the trusted producer execution authority. The filesystem layer verifies bytes and receipt bindings. Producer-specific admission and scientific checks belong to the producer and independent verifier.
 
-Use `list` to discover finalized datasets, `verify DATASET VERSION PACKAGE_SHA` to verify membership and bytes, and `extract DATASET VERSION PACKAGE_SHA NEW_DIRECTORY` to materialize the exact inventory. `validate-record KIND FILE` checks exchange shape. `validate-result DATASET VERSION ARTIFACT_DIRECTORY BUNDLE SPECIFICATION ATTEMPT` checks a consumer result's lineage and full artifact inventory. The three canonical records are supplied separately from the artifact directory. This verifies custody. Consumer emission, result and evaluation storage, and scientific evaluation require separate integration.
+Use `list` to discover finalized datasets, `verify DATASET VERSION PACKAGE_SHA` to verify membership and bytes, and `extract DATASET VERSION PACKAGE_SHA NEW_DIRECTORY` to materialize the exact inventory. `validate-record KIND FILE` checks exchange shape. `validate-result DATASET VERSION ARTIFACT_DIRECTORY BUNDLE SPECIFICATION ATTEMPT` checks a consumer result's lineage and full artifact inventory. The three canonical records are supplied separately from the artifact directory. This verifies custody. Consumer emission and scientific evaluation require their own execution evidence.
 
 This implementation assumes ACL-controlled roots with no concurrent untrusted directory writers. Reparse-point checks catch static filesystem aliases. The active process account can still access any filesystem path allowed by its OS permissions. Provision and verify separate runtime access before exposing protected data.
 
@@ -29,15 +29,14 @@ Given the trusted hashes printed by the RES-524 execution and sealing process,
 publish the sealed development successor with:
 
 ```powershell
-python -m scripts.publish_res524_lake --lake-root E:/Data/Lake/Biomechanics --run RUN --handoff HANDOFF_SHA --execution-a TRUSTED_A --execution-b TRUSTED_B --version 2
+python -m scripts.publish_res524_lake --lake-root E:/Data/Lake/Biomechanics --run RUN --handoff HANDOFF_SHA --execution-a TRUSTED_A --execution-b TRUSTED_B --version 3
 ```
 
 Each package contains the original per-case SOURCE relative paths and the
 separately captured DIAGNOSTICS file. The transfer checks the original
 handoff hashes and reruns the native SOURCE verifier. It therefore preserves
 the original recording manifests and physical observations. The dataset is
-development evidence for the three registered cases. The separate historical
-slack control requires its own execution custody before lake publication.
+development evidence for the three registered cases.
 Version 2 corrects the deadlift package's envelope profile spelling. Version 1
 remains available for reproducibility. Both versions reference the same SOURCE
 objects and acquisition occurrences.
@@ -83,11 +82,27 @@ the finalization marker under `evaluations/protected` require evaluator ACLs.
 Neither command confers scientific acceptance. Retries with identical content
 are idempotent. Changed content under the same identity is refused.
 
-The separately identified `res524-slack-negative/1` packages the deadlift
+The separately identified `res524-slack-negative/2` packages the deadlift
 slack control from two independently launched, pinned executions. Generate
 with `scripts.execute_res524_pilot --slack` in a fresh run directory containing
 the historical slack configuration as `pilot.json`. Publish with
 `scripts.publish_res524_lake --slack` and both exact execution receipt hashes.
 The source-bound `DIAGNOSTICS/slack_refusal.json` records the independently
 verified vertical-reconstruction refusal. Bounded synchronization is a
-separate disposition.
+separate disposition. Version 2 labels the artifact `slack-refusal` for
+role-based consumers. The prior version remains available with the same bytes.
+
+## RES-840 spatial producer
+
+Run the spatial replay from a clean source checkpoint. Use the SHA-256 of its
+qualified `summary.json` to authorize publication:
+
+```powershell
+.venv/Scripts/python.exe -m scripts.publish_res840_lake --lake-root E:/Data/Lake/Biomechanics --run QUALIFIED_REPLAY --summary-sha256 TRUSTED_SUMMARY_SHA --version 1
+```
+
+The publisher verifies both replica inventories, the producer commit and tree,
+and the separate capture authority. The `res840-spatial-hold` dataset carries
+the certified static prerequisite, scoped hold results and the controlled
+release refusal. Extracted packages include native SOURCE and capture evidence.
+Protected static and dynamic reference bytes remain in evaluator custody.
