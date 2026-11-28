@@ -1,0 +1,14 @@
+{
+  "version": "1.0",
+  "records": {
+    "DatasetManifest": {"dataset_id": "id", "version": "id", "packages": "digests"},
+    "SourcePackageManifest": {"acquisition_id": "id", "profile": "id", "generation_receipt": "digest", "disposition": "id", "artifacts": "inventory"},
+    "GenerationReceipt": {"execution_id": "id", "world_id": "id", "acquisition_id": "id", "acquisition_specification": "digest", "model_and_parameters": "digest", "producer_commit": "revision", "producer_tree": "revision", "executable": "digest", "dependency_inventory": "digest", "configuration": "digest", "source_inventory": "digest"},
+    "PublicationReceipt": {"publication_id": "id", "manifest": "digest", "zone": "id"},
+    "AnalysisSpecification": {"package": "digest", "method_configuration": "digest", "import_profile": "digest"},
+    "AnalysisAttemptReceipt": {"attempt_id": "id", "analysis_specification": "digest", "consumer_commit": "revision", "native_build": "digest", "import_receipt": "digest", "native_receipt": "digest", "reopen_receipt": "digest"},
+    "ResultBundleManifest": {"dataset_manifest": "digest", "package": "digest", "acquisition_id": "id", "attempt": "digest", "consumed": "digests", "artifacts": "inventory"},
+    "EvaluationReceipt": {"execution_id": "id", "specification": "digest", "result_bundle": "digest", "protected_reference": "digest", "outcomes": "digest", "disposition": "id"}
+  },
+  "artifact": {"path": "path", "sha256": "digest", "bytes": "count", "media_type": "string", "role": "id"}
+}
