@@ -2,6 +2,7 @@
 import copy
 import hashlib
 import json
+import math
 import tempfile
 import unittest
 from pathlib import Path
@@ -75,7 +76,9 @@ def report(platform="Linux-fixture"):
              adversarial=adversarial(),
              contact_model_sensitivity=dict(pyramidal_cone="NUMERICAL_NOT_QUALIFIED"))
     receipt["models"] = {name: dict(declared_spec={"profile": "synthetic"}, declared_mjcf_sha256="1" * 64,
-                                    parameter_set_sha256="2" * 64, solver={"timestep_s": .001},
+                                    parameter_set_sha256="2" * 64, exact_parameter_set_sha256="3" * 64,
+                                    geom_quat=[[.7071067811865475, .7071067811865475, 0., 0.] for _ in range(48)],
+                                    solver={"timestep_s": .001},
                                     actuator_capacity_nm={"l_sh_flex": 9.267578125 if name == "arm_capacity_half_threshold" else 130.},
                                     nbody=32, ngeom=48, nu=48) for name in q["cases"]}
     for name, case in q["cases"].items():
@@ -179,7 +182,8 @@ class NegativeSignatureComparison(unittest.TestCase):
 
     def test_different_declared_model_parameters_or_intervention_fail(self):
         for key, value in (("declared_spec", {"profile": "other"}), ("declared_mjcf_sha256", "3" * 64),
-                           ("parameter_set_sha256", "4" * 64), ("solver", {"timestep_s": .002})):
+                           ("parameter_set_sha256", "4" * 64), ("exact_parameter_set_sha256", "4" * 64),
+                           ("solver", {"timestep_s": .002})):
             with self.subTest(key=key):
                 r = self.run_compare(lambda q, n: q["receipt"]["models"]["nominal_2s"].update({key: value}))
                 self.assertEqual(r["outcome"], "PLATFORM_COMPARISON_FAILED")
@@ -192,6 +196,31 @@ class NegativeSignatureComparison(unittest.TestCase):
         r = self.run_compare(lambda q, n: q["cases"]["arm_capacity_half_threshold"]["failure_signature"]["identity"].update(
             model_parameter_set_sha256="other"))
         self.assertEqual(r["outcome"], "PLATFORM_COMPARISON_FAILED")
+
+    def test_geometry_quaternion_accepts_only_observed_roundoff(self):
+        one_ulp = math.nextafter(.7071067811865475, math.inf)
+
+        def change_component(value):
+            def mutate(q, n):
+                name = "finger_release_at_1s"
+                model = q["receipt"]["models"][name]
+                model["geom_quat"][0][0] = value
+                model["parameter_set_sha256"] = "4" * 64
+                q["cases"][name]["failure_signature"]["identity"]["model_parameter_set_sha256"] = "4" * 64
+            return mutate
+
+        r = self.run_compare(change_component(one_ulp))
+        self.assertEqual(r["outcome"], "PLATFORMS_CONSISTENT", r)
+        self.assertEqual(r["max_deltas"]["finger_release_at_1s.compiled_geom_quat"], math.ulp(one_ulp))
+        for invalid in (math.nextafter(one_ulp, math.inf), math.nan, 0.):
+            with self.subTest(invalid=invalid):
+                self.assertEqual(self.run_compare(change_component(invalid))["outcome"], "PLATFORM_COMPARISON_FAILED")
+
+    def test_geometry_quaternion_evidence_required_on_both_platforms(self):
+        for field in ("geom_quat", "exact_parameter_set_sha256"):
+            with self.subTest(field=field):
+                r = self.run_compare(lambda q, n: q["receipt"]["models"]["nominal_2s"].pop(field), both=True)
+                self.assertEqual(r["outcome"], "PLATFORM_COMPARISON_FAILED")
 
     def test_missing_negative_evidence_fails(self):
         r = self.run_compare(lambda q, n: q["cases"]["arm_capacity_half_threshold"].pop("failure_signature"))

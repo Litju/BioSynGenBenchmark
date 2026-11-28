@@ -17,13 +17,15 @@ must be identical. The measured quantities must agree within tolerances far belo
   * physical negative controls must establish the required contact-loss or actuator-capacity mechanism.
     Their event times must agree within 50 ms. The release also requires a qualified pre-release hold.
   * frame-level adversarial controls must refuse for the same declared mechanism.
-  * exact Git commit, tree, source, solver, intervention, declared model and selected compiled parameters
-    must match across the pinned MuJoCo, SciPy and NumPy environments.
+  * Git commit, tree, source, solver, intervention and declared model must match exactly.
+    The selected compiled parameters also match exactly except geometry-quaternion components,
+    which may differ by one adjacent binary64 value in the pinned environment.
 """
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -61,15 +63,32 @@ def source_problems(platform, receipt, canonical, permitted):
     return problems
 
 
-def model_problems(name, model_a, model_b):
-    fields = ("declared_spec", "declared_mjcf_sha256", "parameter_set_sha256", "solver", "nbody", "ngeom", "nu")
+def model_problems(name, model_a, model_b, deltas):
+    fields = ("declared_spec", "declared_mjcf_sha256", "exact_parameter_set_sha256", "solver", "nbody", "ngeom", "nu")
     if not all(isinstance(m, dict) and all(m.get(k) for k in fields) for m in (model_a, model_b)):
         return [f"{name} model identity is incomplete"]
     for m in (model_a, model_b):
-        for key in ("declared_mjcf_sha256", "parameter_set_sha256"):
-            if not isinstance(m[key], str) or not re.fullmatch(r"[0-9a-f]{64}", m[key]):
+        for key in ("declared_mjcf_sha256", "parameter_set_sha256", "exact_parameter_set_sha256"):
+            if not isinstance(m.get(key), str) or not re.fullmatch(r"[0-9a-f]{64}", m[key]):
                 return [f"{name} malformed model digest: {key}"]
-    return [f"{name} model {key} differs" for key in fields if model_a[key] != model_b[key]]
+        quats = m.get("geom_quat")
+        if (type(m["ngeom"]) is not int or m["ngeom"] <= 0 or not isinstance(quats, list)
+                or len(quats) != m["ngeom"] or any(
+                    not isinstance(q, list) or len(q) != 4 or not all(finite_number(v) for v in q)
+                    or abs(math.hypot(*q) - 1.0) > 4 * math.ulp(1.0) for q in quats
+                )):
+            return [f"{name} compiled geom_quat missing or invalid"]
+    problems = [f"{name} model {key} differs" for key in fields if model_a[key] != model_b[key]]
+    if problems:
+        return problems
+    pairs = [(u, v) for qa, qb in zip(model_a["geom_quat"], model_b["geom_quat"])
+             for u, v in zip(qa, qb)]
+    deltas[f"{name}.compiled_geom_quat"] = max(abs(u - v) for u, v in pairs)
+    if any(u != v and math.nextafter(u, v) != v for u, v in pairs):
+        problems.append(f"{name} compiled geom_quat differs by more than one adjacent binary64 value")
+    if (model_a["parameter_set_sha256"] == model_b["parameter_set_sha256"]) != all(u == v for u, v in pairs):
+        problems.append(f"{name} raw compiled digest is inconsistent with compared model evidence")
+    return problems
 
 
 def compare(root):
@@ -111,7 +130,7 @@ def _compare(root):
         if ca is None or cb is None:
             problems.append(f"case {name} missing on one platform")
             continue
-        problems.extend(model_problems(name, ma.get(name), mb.get(name)))
+        problems.extend(model_problems(name, ma.get(name), mb.get(name), deltas))
         ia, ib = ca.get("intervention"), cb.get("intervention")
         if not isinstance(ia, dict) or not isinstance(ib, dict) or ia.keys() != {"modifier", "duration_s", "controls"} or ia != ib:
             problems.append(f"{name} intervention missing or differs")
