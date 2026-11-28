@@ -13,6 +13,21 @@ def record(kind, **fields):
     return dict(kind=kind, schema_version=VERSION, **fields)
 
 
+def geometry_witness(case, manifest_sha):
+    witness = case["geometry_witness"]
+    if case["protocol"] != "guided_vertical":
+        require(witness is None, "unexpected constrained-guide witness")
+        return None
+    expected = {"contract": "BSMB-GUIDED-VERTICAL-GEOMETRY-1.0", "status": "PASS",
+                "source_manifest_sha256": manifest_sha, "samples_checked": case["native_counts"]["lpt"],
+                "anchor_world_m": [0, 0, 0], "attachment_body_local_m": [0, 0, 0],
+                "motion_axis_world": [0, 0, 1], "condition": "TAUT_WITH_ATTACHMENT_ON_POSITIVE_VERTICAL_RAY",
+                "coordinate": "BAR_COLLAR_Z_RELATIVE_TO_FIRST_ACQUIRED_ENCODER_READING",
+                "scope": "IDEAL_CONSTRAINED_APPARATUS_ONLY"}
+    require(canonical(witness) == canonical(expected), "invalid or unbound constrained-guide witness")
+    return canonical(witness)
+
+
 def source_cases(run, authority, digest_a, digest_b):
     first = verify_execution(run, "a", digest_a)
     second = verify_execution(run, "b", digest_b)
@@ -41,6 +56,9 @@ def publish(lake, run, handoff_sha, replica_a, replica_b, version):
             require(case["source_manifest_sha256"] == generated["source_manifest_sha256"],
                     "planar generated manifest digest mismatch")
             source = guarded(consumer / "SOURCE" / name)
+            manifest_sha = fingerprint(source / "manifest.json")[0]
+            require(manifest_sha == case["source_manifest_sha256"], "planar SOURCE manifest changed")
+            witness = geometry_witness(case, manifest_sha)
             capture_path = f"DIAGNOSTICS/{name}/capture_authority.json"
             capture = guarded(consumer / capture_path)
             require(verify_source(source, read(capture), bundle_root=consumer) == case["verified_source"],
@@ -59,6 +77,13 @@ def publish(lake, run, handoff_sha, replica_a, replica_b, version):
                 mime = {".csv": "text/csv", ".json": "application/json"}.get(target.suffix, "text/plain")
                 artifacts.append(dict(path=path, sha256=found[0], bytes=found[1], media_type=mime,
                                       role="capture" if original == capture_path else "native-source"))
+            if witness is not None:
+                path = "DIAGNOSTICS/geometry_witness.json"
+                with (view / path).open("xb") as stream:
+                    stream.write(witness)
+                artifacts.append(dict(path=path, sha256=digest(witness), bytes=len(witness),
+                                      media_type="application/json", role="geometry-witness"))
+                artifacts.sort(key=lambda item: item["path"])
             acquisition_id = f"{execution_id}-{name}"
             model = dict(protocol=generated["protocol"], parameters=generated["parameters"],
                          producer_tree=first["generator_tree"])

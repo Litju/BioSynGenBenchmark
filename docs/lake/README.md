@@ -60,3 +60,9 @@ per package. Join on the declared IDs and select one version per dataset when
 counting acquisitions across projections. `projection.json` is written last
 and records the input dataset manifest digest. Consumer metrics and
 comparisons remain evidence pending until sealed outputs exist.
+
+Version 3 adds `DIAGNOSTICS/geometry_witness.json` to each constrained-guide
+package. The witness binds the exact extracted `SOURCE/manifest.json` SHA-256
+and covers the ideal apparatus only. The separate capture authority still
+controls synchronization, including the jitter refusal. The deadlift package
+is unchanged. Versions 1 and 2 remain immutable.
