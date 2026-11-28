@@ -29,7 +29,7 @@ Given the trusted hashes printed by the RES-524 execution and sealing process,
 publish the sealed development successor with:
 
 ```powershell
-python -m scripts.publish_res524_lake --lake-root E:/Data/Lake/Biomechanics --run RUN --handoff HANDOFF_SHA --execution-a TRUSTED_A --execution-b TRUSTED_B --version 1
+python -m scripts.publish_res524_lake --lake-root E:/Data/Lake/Biomechanics --run RUN --handoff HANDOFF_SHA --execution-a TRUSTED_A --execution-b TRUSTED_B --version 2
 ```
 
 Each package contains the original per-case SOURCE relative paths and the
@@ -38,3 +38,25 @@ handoff hashes and reruns the native SOURCE verifier. It therefore preserves
 the original recording manifests and physical observations. The dataset is
 development evidence for the three registered cases. The separate historical
 slack control requires its own execution custody before lake publication.
+Version 2 corrects the deadlift package's envelope profile spelling. Version 1
+remains available for reproducibility. Both versions reference the same SOURCE
+objects and acquisition occurrences.
+
+## Rebuildable SOURCE analytics
+
+With DuckDB installed, build a fresh Parquet projection of one finalized
+dataset version:
+
+```powershell
+python -m scripts.project_biomechanics_lake --root E:/Data/Lake/Biomechanics --out E:/Data/Lake/Biomechanics/analytics/planar-v2 res524-planar-development 2
+```
+
+The parquet tables cover dataset membership, generation runs, scoped physical
+worlds and acquisitions. Dataset membership is keyed by dataset, version and
+acquisition, with the dataset manifest, package and receipt digests as its
+lineage. Other tables use their corresponding IDs. Identity and disposition
+columns are non-null strings. `source_bytes` is a non-null integer byte count
+per package. Join on the declared IDs and select one version per dataset when
+counting acquisitions across projections. `projection.json` is written last
+and records the input dataset manifest digest. Consumer metrics and
+comparisons remain evidence pending until sealed outputs exist.
