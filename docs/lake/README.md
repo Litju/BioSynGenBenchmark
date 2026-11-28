@@ -22,3 +22,19 @@ Use `publish-source` with a canonical dataset record and one `--case SOURCE_ROOT
 Use `list` to discover finalized datasets, `verify DATASET VERSION PACKAGE_SHA` to verify membership and bytes, and `extract DATASET VERSION PACKAGE_SHA NEW_DIRECTORY` to materialize the exact inventory. A result or evaluation record can be checked with `validate-record KIND FILE`. This checks the exchange shape. Consumer emission, result and evaluation storage, and scientific evaluation require separate integration.
 
 This implementation assumes ACL-controlled roots with no concurrent untrusted directory writers. Reparse-point checks catch static filesystem aliases. The active process account can still access any filesystem path allowed by its OS permissions. Provision and verify separate runtime access before exposing protected data.
+
+## RES-524 development producer
+
+Given the trusted hashes printed by the RES-524 execution and sealing process,
+publish the sealed development successor with:
+
+```powershell
+python -m scripts.publish_res524_lake --lake-root E:/Data/Lake/Biomechanics --run RUN --handoff HANDOFF_SHA --execution-a TRUSTED_A --execution-b TRUSTED_B --version 1
+```
+
+Each package contains the original per-case SOURCE relative paths and the
+separately captured DIAGNOSTICS file. The transfer checks the original
+handoff hashes and reruns the native SOURCE verifier. It therefore preserves
+the original recording manifests and physical observations. The dataset is
+development evidence for the three registered cases. The separate historical
+slack control requires its own execution custody before lake publication.
