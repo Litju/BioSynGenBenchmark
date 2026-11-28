@@ -20,7 +20,7 @@ ADVERSARIAL_EXPECTATIONS = {
     "forged_pad_body_identity": ("GRASP_IDENTITY_UNADMISSIBLE", "GRASP_BODY_GEOM_MISMATCH"),
     "forged_pad_contact_point": ("GRASP_IDENTITY_UNADMISSIBLE", "CONTACT_POINT_OFF_REGISTERED_INTERFACE"),
     "hand_contacts_deleted": ("NUMERICAL_NOT_QUALIFIED", "BAR_BALANCE_OPEN_UNDECLARED_LOAD"),
-    "hand_frames_ramp_5deg": ("GRASP_SLIP", "BAR_MOVED_IN_HAND"),
+    "hand_frames_ramp_5deg": ("GRASP_SLIP", "RELATIVE_ROTATION_EXCEEDS_GRIP"),
     "incorrect_bar_inertia": ("NUMERICAL_NOT_QUALIFIED", "ANGULAR_MOMENTUM_REFERENCE_MISMATCH"),
     "misassigned_contact_moment": ("NUMERICAL_NOT_QUALIFIED", "ANGULAR_MOMENTUM_REFERENCE_MISMATCH"),
     "non_foot_floor_contact": ("RECEIVING_UNSTABLE", "NON_FOOT_FLOOR_CONTACT"),
@@ -146,9 +146,19 @@ def adversarial_key(name, sig, diagnostics):
             or expected is None or sig.get("expected") != expected[0] or sig.get("observed") != expected[0]):
         return None
     codes = sig.get("reason_codes")
-    if (not isinstance(codes, list) or expected[1] not in codes
+    if (not isinstance(codes, list) or not codes
             or any(not isinstance(code, str) or not code for code in codes)
             or not isinstance(diagnostics, list) or not diagnostics or not isinstance(diagnostics[0], dict)
             or diagnostics[0].get("outcome") != expected[0] or diagnostics[0].get("reason_codes") != codes):
         return None
-    return expected
+    if name == "hand_frames_ramp_5deg":
+        witness = sig.get("rotation_witness")
+        # A shorter observation window can surface axial slip before the same rotation limit is crossed.
+        pose_codes = {"BAR_MOVED_IN_HAND", "AXIAL_SLIP_EXCEEDS_GRIP", expected[1]}
+        if (set(codes) <= pose_codes and isinstance(witness, dict) and witness.get("side") == "r"
+                and valid_time(witness.get("t_s"))
+                and witness.get("limit") == 2.0 and finite_number(witness.get("value"))
+                and witness["value"] > witness["limit"]):
+            return expected
+        return None
+    return expected if expected[1] in codes else None

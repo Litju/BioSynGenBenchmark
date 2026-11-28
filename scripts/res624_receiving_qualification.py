@@ -89,6 +89,9 @@ def adversarial(frames, dt, verdict, nominal):
         failures = r.get("failures") or []
         signature = dict(version=SIGNATURE_VERSION, challenge=name, expected=expected, observed=r["outcome"],
                          reason_codes=failures[0]["reason_codes"] if failures else [r.get("reason")])
+        if name == "hand_frames_ramp_5deg":
+            signature["rotation_witness"] = (ev.get("relative_bar_pose") or {}).get("first", {}).get(
+                "RELATIVE_ROTATION_EXCEEDS_GRIP")
         out[name] = dict(expected=expected, observed=r["outcome"], reason=str(r.get("reason")),
                          refused=adversarial_key(name, signature, failures) is not None, signature=signature,
                          diagnostics=failures,
