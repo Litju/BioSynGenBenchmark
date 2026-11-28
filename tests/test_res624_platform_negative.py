@@ -77,6 +77,12 @@ def report():
                         arm_capacity_half_threshold=negative_case("capacity")),
              adversarial=adversarial(),
              contact_model_sensitivity=dict(pyramidal_cone="NUMERICAL_NOT_QUALIFIED"))
+    receipt["models"] = {name: dict(declared_spec={"profile": "synthetic"}, declared_mjcf_sha256="1" * 64,
+                                    parameter_set_sha256="2" * 64, solver={"timestep_s": .001},
+                                    nbody=32, ngeom=48, nu=48) for name in q["cases"]}
+    for name, case in q["cases"].items():
+        case["intervention"] = dict(modifier=["arm_capacity", .0712890625] if name == "arm_capacity_half_threshold" else None,
+                                    duration_s=2., controls={"release_at_s": 1.} if name == "finger_release_at_1s" else {})
     n = dict(receipt=copy.deepcopy(receipt), checks=dict(x=True), energy=dict(relative_to_gross_flux=8e-5),
              timestep_refinement=dict(observed_ratio=1.94, bar_traj_max_diff_1ms_vs_0p5ms_m=1.5e-5,
                                       bar_traj_max_diff_0p5ms_vs_0p25ms_m=7.9e-6),
@@ -164,6 +170,16 @@ class NegativeSignatureComparison(unittest.TestCase):
 
     def test_different_source_or_solver_identity_fails(self):
         r = self.run_compare(lambda q, n: q["receipt"].update(head="different"))
+        self.assertEqual(r["outcome"], "PLATFORM_COMPARISON_FAILED")
+
+    def test_different_declared_model_parameters_or_intervention_fail(self):
+        for key, value in (("declared_spec", {"profile": "other"}), ("declared_mjcf_sha256", "3" * 64),
+                           ("parameter_set_sha256", "4" * 64), ("solver", {"timestep_s": .002})):
+            with self.subTest(key=key):
+                r = self.run_compare(lambda q, n: q["receipt"]["models"]["nominal_2s"].update({key: value}))
+                self.assertEqual(r["outcome"], "PLATFORM_COMPARISON_FAILED")
+        r = self.run_compare(lambda q, n: q["cases"]["arm_capacity_half_threshold"]["intervention"].update(
+            modifier=["arm_capacity", .2]))
         self.assertEqual(r["outcome"], "PLATFORM_COMPARISON_FAILED")
         r = self.run_compare(lambda q, n: q["cases"]["arm_capacity_half_threshold"]["failure_signature"]["identity"].update(
             mujoco="3.4.0"))

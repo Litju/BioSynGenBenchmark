@@ -32,6 +32,8 @@ from scripts.svgplot import PALETTE, Figure
 
 ARM_ACTUATORS = ("_sh_flex", "_sh_abd", "_sh_rot", "_elbow_flex", "_forearm_sup", "_wrist_flex", "_wrist_dev",
                  "_girdle_elev", "_girdle_prot")
+# Half the 0.142578125 threshold in the retained Gate D/E reference campaign.
+ARM_CAPACITY_CHALLENGE_SCALE = 0.0712890625
 
 
 def _set_bar_mass(plant, mass):
@@ -140,7 +142,7 @@ def cases(quick=False):
             ("bar_mass_25kg", None, ("mass", 25.0), 2.0, {}),
             ("hand_friction_0p6", None, ("friction", .6), 2.0, {}),
             ("finger_release_at_1s", None, None, 2.0, dict(release_at_s=1.0)),
-            ("arm_capacity_half_threshold", None, ("arm_capacity", None), 1.0, {})]
+            ("arm_capacity_half_threshold", None, ("arm_capacity", ARM_CAPACITY_CHALLENGE_SCALE), 1.0, {})]
     if quick:
         return base[:2]
     return base + [("nominal_10s", None, None, 10.0, {}),
@@ -154,8 +156,6 @@ def run_case(name, spec, modifier, duration, kwargs, nominal):
         plant = clone(HumanV2Spec(), nominal["qpos"])
     else:
         plant, _, _, _ = build_certified_candidate(spec)
-    if modifier and modifier[0] == "arm_capacity" and modifier[1] is None:
-        modifier = ("arm_capacity", .5*nominal["arm_capacity_threshold"])
     if modifier:
         {"mass": _set_bar_mass, "friction": _set_hand_friction, "arm_capacity": _scale_arm_capacity}[modifier[0]](plant, modifier[1])
         # Recompute derived constants (body_subtreemass etc.): without this a runtime mass edit is

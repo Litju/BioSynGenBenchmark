@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -62,6 +63,17 @@ def source_problems(platform, receipt, canonical, permitted):
     return problems
 
 
+def model_problems(name, model_a, model_b):
+    fields = ("declared_spec", "declared_mjcf_sha256", "parameter_set_sha256", "solver", "nbody", "ngeom", "nu")
+    if not all(isinstance(m, dict) and all(m.get(k) for k in fields) for m in (model_a, model_b)):
+        return [f"{name} model identity is incomplete"]
+    for m in (model_a, model_b):
+        for key in ("declared_mjcf_sha256", "parameter_set_sha256"):
+            if not isinstance(m[key], str) or not re.fullmatch(r"[0-9a-f]{64}", m[key]):
+                return [f"{name} malformed model digest: {key}"]
+    return [f"{name} model {key} differs" for key in fields if model_a[key] != model_b[key]]
+
+
 def compare(root):
     plats = sorted(p.name.removeprefix("human-v2-receiving-") for p in Path(root).glob("human-v2-receiving-*"))
     if len(plats) != 2:
@@ -81,11 +93,16 @@ def compare(root):
             problems.append(f"receipt {key} differs: {qa['receipt'][key]} vs {qb['receipt'][key]}")
     if qa["final_verdict"] != qb["final_verdict"]:
         problems.append("final verdict differs")
+    ma, mb = (q["receipt"].get("models") or {} for q in (qa, qb))
     for name in sorted(set(qa["cases"]) | set(qb["cases"])):
         ca, cb = qa["cases"].get(name), qb["cases"].get(name)
         if ca is None or cb is None:
             problems.append(f"case {name} missing on one platform")
             continue
+        problems.extend(model_problems(name, ma.get(name), mb.get(name)))
+        ia, ib = ca.get("intervention"), cb.get("intervention")
+        if not isinstance(ia, dict) or not isinstance(ib, dict) or ia.keys() != {"modifier", "duration_s", "controls"} or ia != ib:
+            problems.append(f"{name} intervention missing or differs")
         negative = ca["expectation"] != "QUALIFIED"
         if negative:
             for k in ("static_verdict", "expectation_met"):

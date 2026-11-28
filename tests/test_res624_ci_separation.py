@@ -1,9 +1,10 @@
 """RES-624 Gate I: CI keeps the frozen RED as an expected-negative canary and gates on the new qualification."""
-import copy
 import json
 import tempfile
 import unittest
 from pathlib import Path
+
+from tests.test_res624_platform_negative import report
 
 WORKFLOW = Path(".github/workflows/verification.yml").read_text(encoding="utf-8")
 
@@ -47,24 +48,12 @@ class WorkflowStructure(unittest.TestCase):
         self.assertIn("ref: ${{ github.event.pull_request.head.sha || github.sha }}", WORKFLOW)
 
 
-def _report(final="RECEIVING_HOLD_QUALIFIED", disp=.0012):
-    case = dict(static_verdict="STATIC_EQUILIBRIUM_CERTIFIED", outcome="RECEIVING_HOLD_QUALIFIED", all_failures=[],
-                expectation="QUALIFIED", expectation_met=True,
-                evidence=dict(bar_displacement_in_hand_m=disp, hand_support_ratio_mean=1.0, floor_vertical_over_weight_mean=1.0))
-    q = dict(receipt=dict(head="h", mujoco="3.3.7", scipy="1.17.1", numpy="2.4.4"), final_verdict=final,
-             cases=dict(nominal_2s=case), adversarial=dict(a=dict(observed="X", signature=dict(expected="X", observed="X", reason="R"))))
-    n = dict(checks=dict(x=True), energy=dict(relative_to_gross_flux=8e-5), timestep_refinement=dict(observed_ratio=1.94, bar_traj_max_diff_1ms_vs_0p5ms_m=1.5e-5, bar_traj_max_diff_0p5ms_vs_0p25ms_m=7.9e-6),
-             energy_refinement=dict(observed_order=[1.0, 1.0]),
-             fingerprint=dict(sha256="f"))
-    return q, n
-
-
 class PlatformComparison(unittest.TestCase):
     def run_compare(self, mutate=None):
         from scripts.res624_compare_platforms import compare
         with tempfile.TemporaryDirectory() as t:
             for plat in ("ubuntu-24.04", "windows-latest"):
-                q, n = _report()
+                q, n = report()
                 if mutate and plat == "windows-latest":
                     mutate(q, n)
                 d = Path(t)/f"human-v2-receiving-{plat}"

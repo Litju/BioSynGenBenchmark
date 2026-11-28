@@ -8,6 +8,7 @@ A receipt with ``worktree_clean == False`` must never be used to certify a commi
 from __future__ import annotations
 
 import hashlib
+from dataclasses import asdict
 import platform
 import subprocess
 import sys
@@ -15,6 +16,7 @@ from pathlib import Path
 
 SOURCES = (
     "biosyngen/spatial/model_v2.py", "biosyngen/spatial/plant_v2.py", "biosyngen/spatial/anthropometry.py",
+    "biosyngen/spatial/model.py", "biosyngen/spatial/plant.py", "biosyngen/spatial/feet_v2.py",
     "biosyngen/spatial/grasp_fixture.py", "biosyngen/spatial/grasp_mechanics.py", "biosyngen/spatial/grasp_diagnostics.py",
     "biosyngen/spatial/receiving_grasp_v2.py", "biosyngen/spatial/receiving_v2.py",
     "biosyngen_benchmark/receiving_acceptance.py", "biosyngen_benchmark/spatial_oracle.py", "biosyngen_benchmark/rigid_body_check.py",
@@ -76,13 +78,25 @@ def solver_config(model):
 
 def model_identity(plant):
     import numpy as np
+    from biosyngen.spatial.model_v2 import build_mjcf_v2
 
     m = plant.model
-    parts = [m.body_mass, m.body_inertia, m.body_pos, m.geom_size, m.geom_friction, m.jnt_range, m.actuator_forcerange, m.dof_armature]
+    fields = ("body_mass", "body_inertia", "body_pos", "body_quat", "body_ipos", "body_iquat",
+              "geom_size", "geom_pos", "geom_quat", "geom_type", "geom_bodyid", "geom_friction",
+              "geom_contype", "geom_conaffinity", "geom_condim", "geom_solref", "geom_solimp",
+              "geom_margin", "geom_gap", "jnt_range", "jnt_axis", "jnt_pos", "jnt_limited",
+              "actuator_forcerange", "actuator_ctrlrange", "actuator_gainprm", "actuator_biasprm",
+              "actuator_gear", "dof_armature", "dof_damping", "eq_data")
     h = hashlib.sha256()
-    for a in parts:
-        h.update(np.ascontiguousarray(a, dtype=np.float64).tobytes())
+    for field in fields:
+        values = np.ascontiguousarray(getattr(m, field), dtype="<f8")
+        if not np.isfinite(values).all():
+            raise ValueError(f"nonfinite compiled model field: {field}")
+        h.update(f"{field}:{values.shape}\0".encode("ascii"))
+        h.update(values.tobytes())
     return dict(parameter_set_sha256=h.hexdigest(), nbody=int(m.nbody), ngeom=int(m.ngeom), nu=int(m.nu),
+                declared_spec=asdict(plant.spec),
+                declared_mjcf_sha256=hashlib.sha256(build_mjcf_v2(plant.spec).encode("utf-8")).hexdigest(),
                 bar_mass_kg=float(m.body_mass[plant.body_id("barbell")]), human_mass_kg=float(m.body_mass[1:].sum()-m.body_mass[plant.body_id("barbell")]),
                 solver=solver_config(m))
 

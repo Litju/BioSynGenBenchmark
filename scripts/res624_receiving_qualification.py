@@ -202,6 +202,7 @@ def run(out, quick=False):
         r = evaluate_receiving(frames, dt, static["verdict"])
         codes = [f"{x['outcome']}:{x['reason']}" for x in r.get("failures", [])]
         entry = dict(static_verdict=static["verdict"], outcome=r["outcome"], reason=str(r.get("reason")), all_failures=codes,
+                     intervention=dict(modifier=mod, duration_s=dur, controls=kw),
                      evidence={k: v for k, v in r["evidence"].items()
                                if k in ("bar_displacement_in_hand_m", "hand_support_ratio_mean", "hand_support_ratio_min",
                                         "min_hand_contacts", "min_cop_margin_m", "min_com_projection_margin_m",
@@ -262,6 +263,7 @@ def run(out, quick=False):
                   red_canary=dict(static_verdict=red_static, outcome=red_eval["outcome"], reason=str(red_eval.get("reason")),
                                   bar_drop_m=red_drop, refused=red_refused),
                   cases=results, adversarial=adv, adversarial_positive=pos, relative_pose_controls=pose_controls,
+                  arm_capacity_feasibility_threshold_diagnostic=nominal["arm_capacity_threshold"],
                   required_qualified=required,
                   expectations_met=sum(v["expectation_met"] for v in results.values()), expectations_total=len(results),
                   adversarial_refused=sum(a["refused"] for a in adv.values()), adversarial_total=len(adv),
