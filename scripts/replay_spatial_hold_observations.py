@@ -8,6 +8,7 @@ import subprocess
 import sys
 
 from biosyngen_benchmark.paired_source import digest
+from scripts.res840_observation_contract import checkout_source, require_observation_dispositions, require_revision
 
 
 def run(root):
@@ -28,16 +29,20 @@ def run(root):
                                  "replayed_files": len(receipts[0][0]), "cases": receipts[0][1]})
 
 
-def compare(summaries):
+def compare(summaries, expected_source):
     if len(summaries) != 2 or {doc["platform"] for doc in summaries} != {"Windows", "Linux"}:
         raise ValueError("EXPECTED_WINDOWS_AND_LINUX")
     a, b = summaries
-    if a["source"] != b["source"] or a["replayed_files"] != b["replayed_files"] or a["replayed_files"] != 37:
+    require_revision(expected_source)
+    if a["source"] != expected_source or b["source"] != expected_source or any(
+            report["replayed_files"] != 37 for report in summaries):
         raise ValueError("SPATIAL_PLATFORM_REPLAY_OR_PROVENANCE_MISMATCH")
     delta = {}
-    if len(a["cases"]) != 4 or len(b["cases"]) != 4:
-        raise ValueError("SPATIAL_PLATFORM_CASE_COVERAGE_MISMATCH")
-    for left, right in zip(a["cases"], b["cases"]):
+    require_observation_dispositions(a["cases"])
+    require_observation_dispositions(b["cases"])
+    by_name = {row["case"]: row for row in b["cases"]}
+    for left in a["cases"]:
+        right = by_name[left["case"]]
         if {k: v for k, v in left.items() if k != "plate_impulses_N_s"} != {
                 k: v for k, v in right.items() if k != "plate_impulses_N_s"}:
             raise ValueError(f"SPATIAL_PLATFORM_DISPOSITION_MISMATCH:{left['case']}")
@@ -66,7 +71,7 @@ def main():
     else:
         summaries = [json.loads(path.read_text(encoding="utf-8"))
                      for path in sorted(args.compare.glob("*/summary.json"))]
-        outcome = compare(summaries)
+        outcome = compare(summaries, checkout_source())
         seal(args.compare / "comparison.json", outcome)
         print(json.dumps(outcome))
 

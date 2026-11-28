@@ -15,6 +15,7 @@ from biosyngen_benchmark.paired_source import (
     admitted_directory, contained_file, digest, read_rows, require, resolved_clock_fit,
     source_inventory, strict_json, validate_capture,
 )
+from scripts.res840_observation_contract import require_cases, require_observation_dispositions, require_revision
 
 
 PROFILE = "BSMB-SPATIAL-HOLD-FORCE-LPT-1.0"
@@ -76,8 +77,11 @@ def verify_source(root, case_id):
     return source, manifest, streams, mappings, gaps
 
 
-def qualify(root, case_id):
+def qualify(root, case_id, expected_source=None):
     source, manifest, streams, mappings, gaps = verify_source(root, case_id)
+    if expected_source is not None:
+        require(all(manifest["world"][key] == value for key, value in expected_source.items()),
+                "SPATIAL_SOURCE_REVISION_MISMATCH")
     truth = admitted_directory(root, ("TRUTH", case_id), "TRUTH_ROOT_LINK_REFUSED", "TRUTH_MISSING")
     reference_path = contained_file(truth, "reference.json.gz", "UNSAFE_TRUTH_PATH")
     checksums = contained_file(truth, "checksums.sha256", "UNSAFE_TRUTH_PATH")
@@ -181,13 +185,22 @@ def force_reference(manifest, reference, rows):
     return impulse.tolist()
 
 
+def verify_run(root):
+    run_path = contained_file(root, "run.json", "UNSAFE_SPATIAL_RUN_PATH")
+    run = strict_json(run_path.read_text(encoding="utf-8"))
+    require_revision(run["source"])
+    require_cases(run["cases"])
+    report = [qualify(root, case["case"], run["source"]) for case in run["cases"]]
+    require_observation_dispositions(report)
+    return report
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
-    run = strict_json((args.root / "run.json").read_text(encoding="utf-8"))
-    report = [qualify(args.root, case["case"]) for case in run["cases"]]
+    report = verify_run(args.root)
     with args.out.open("x", encoding="utf-8", newline="\n") as stream:
         json.dump(report, stream, indent=2, sort_keys=True)
         stream.write("\n")
