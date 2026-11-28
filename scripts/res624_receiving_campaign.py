@@ -165,7 +165,7 @@ def run_case(name, spec, modifier, duration, kwargs, nominal):
         mujoco.mj_setConst(plant.model, plant.data)
         plant.data.qpos[:], plant.data.qvel[:] = qpos, qvel
         mujoco.mj_forward(plant.model, plant.data)
-    static = qualify_static(plant)
+    static = qualify_static(plant, prove_capacity_refusal=bool(modifier and modifier[0] == "arm_capacity"))
     cert = static["certificate"]
     if "actuator_force" not in cert:  # no admissible feed-forward exists: hold with the nominal one
         cert = dict(cert, actuator_force=nominal["actuator_force"])

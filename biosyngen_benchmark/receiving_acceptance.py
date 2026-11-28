@@ -470,8 +470,9 @@ def evaluate_receiving(frames, dt_s, static_verdict, *, bar="barbell", settle_s=
     failures = []
     first_events = []
 
-    def fail(code, reason, t_s=None):
-        failures.append(dict(outcome=code, reason=reason))
+    def fail(code, reason, t_s=None, *, reason_codes=None):
+        reason_codes = reason_codes if reason_codes is not None else [reason]
+        failures.append(dict(outcome=code, reason=reason, reason_codes=reason_codes))
         if t_s is not None:
             first_events.append(dict(code=code, reason=str(reason), t_s=float(t_s)))
     # 1. numerical / undeclared-force closure (bar alone and the whole system).
@@ -505,7 +506,8 @@ def evaluate_receiving(frames, dt_s, static_verdict, *, bar="barbell", settle_s=
         max_pen = max(max_pen, frame_pen)
     evidence.update(contact_problems=len(problems), max_penetration_m=max_pen)
     if problems or max_pen > .1*shaft_radius_m:
-        fail("CONTACT_INADMISSIBLE", (problems[:3] or "PENETRATION"), first_contact_t)
+        fail("CONTACT_INADMISSIBLE", (problems[:3] or "PENETRATION"), first_contact_t,
+             reason_codes=sorted({p[0] for p in problems}) or ["PENETRATION"])
     # 3. actuator capacity.
     over, posture_sat = 0, 0
     first_capacity_t = None
@@ -529,7 +531,8 @@ def evaluate_receiving(frames, dt_s, static_verdict, *, bar="barbell", settle_s=
         fail("ACTUATOR_INFEASIBLE", "CAPACITY", first_capacity_t)
     # 4. grasp identity, geometry, relative slip, load-bearing support and bilateral share.
     ledgers = [classify_frame(f, bar) for f in window]
-    identity_problems = sorted({str(p) for led in ledgers for p in led["identity_problems"]})
+    identity_details = [p for led in ledgers for p in led["identity_problems"]]
+    identity_problems = sorted({str(p) for p in identity_details})
     contract_problems = sorted({str((r["geom"], p)) for led in ledgers for r in led["contacts"] for p in r["problems"]})
     nongrasp_max = max((len(led["nongrasp"]) for led in ledgers), default=0)
     geometric = [len(led["contacts"]) for led in ledgers]
@@ -543,9 +546,11 @@ def evaluate_receiving(frames, dt_s, static_verdict, *, bar="barbell", settle_s=
                     min_grasp_active_contacts_right=min(active_side["r"]) if active_side["r"] else 0,
                     min_hand_contacts=min(geometric) if geometric else 0)
     if contract_problems:
-        fail("CONTACT_INADMISSIBLE", contract_problems[:3])
+        fail("CONTACT_INADMISSIBLE", contract_problems[:3],
+             reason_codes=sorted({p for led in ledgers for r in led["contacts"] for p in r["problems"]}))
     if identity_problems:
-        fail("GRASP_IDENTITY_UNADMISSIBLE", identity_problems[:3])
+        fail("GRASP_IDENTITY_UNADMISSIBLE", identity_problems[:3],
+             reason_codes=sorted({p[0] for p in identity_details}))
         # A forged grasp identity can only ever be refused; do not let a later
         # support test turn the verdict into something weaker.
     if max(geometric) == 0:

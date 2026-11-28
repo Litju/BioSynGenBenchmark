@@ -33,12 +33,13 @@ from biosyngen.spatial.plant_v2 import HumanV2Plant
 from biosyngen.spatial.receiving_grasp_v2 import (actuator_export, bar_frame, forward_receiving_hold, hand_frames,
                                                    qualify_static)
 from biosyngen.spatial.receiving_v2 import solve_candidate
-from biosyngen_benchmark.failure_signature import adversarial_signature, case_failure_signature
+from biosyngen_benchmark.failure_signature import case_failure_signature
+from biosyngen_benchmark.negative_signature import SIGNATURE_VERSION, adversarial_key, case_signature_problems
 from biosyngen_benchmark.qualification_scope import REQUIRED_NOMINAL, qualify_scope
 from biosyngen_benchmark.receiving_acceptance import evaluate_receiving
 from scripts.res624_grasp_diagnosis import CLAIMS, source_receipt
 from scripts.res624_receipt import full_receipt
-from scripts.res624_receiving_campaign import build_nominal, cases, clone, run_case
+from scripts.res624_receiving_campaign import ARM_ACTUATORS, build_nominal, cases, clone, run_case
 from scripts import res624_adversarial_scenes as scenes
 
 EXPECTED_QUALIFIED = ("nominal_0p3s_red_window", "nominal_2s", "nominal_10s")
@@ -85,8 +86,12 @@ def adversarial(frames, dt, verdict, nominal):
     def run(name, expected, fr, v=verdict):
         r = evaluate_receiving(fr, dt, v)
         ev = r.get("evidence", {})
+        failures = r.get("failures") or []
+        signature = dict(version=SIGNATURE_VERSION, challenge=name, expected=expected, observed=r["outcome"],
+                         reason_codes=failures[0]["reason_codes"] if failures else [r.get("reason")])
         out[name] = dict(expected=expected, observed=r["outcome"], reason=str(r.get("reason")),
-                         refused=r["outcome"] == expected,
+                         refused=adversarial_key(name, signature) is not None, signature=signature,
+                         diagnostics=failures,
                          evidence={k: ev.get(k) for k in ("hand_support_impulse_ratio", "hand_support_share",
                                                           "hand_support_force_residual_ratio",
                                                           "hand_support_moment_residual_ratio",
@@ -94,7 +99,6 @@ def adversarial(frames, dt, verdict, nominal):
                                                           "grasp_identity_problems", "nongrasp_bar_contacts_max",
                                                           "bar_angular_reference", "bar_angular_bound")},
                          first_failure=r.get("first_failure"))
-        out[name]["signature"] = adversarial_signature(out[name])
     deleted = copy.deepcopy(frames)
     for f in deleted:
         f["contacts"] = [c for c in f["contacts"] if not _is_hand_bar(c)]
@@ -234,13 +238,13 @@ def run(out, quick=False):
             entry["pre_release"] = dict(outcome=rp["outcome"], all_failures=[f"{x['outcome']}:{x['reason']}" for x in rp.get("failures", [])])
             entry["expectation"] = "pre-release QUALIFIED and post-release GRASP_SLIP"
             entry["expectation_met"] = rp["outcome"] == "RECEIVING_HOLD_QUALIFIED" and any(c.startswith("GRASP_SLIP:CONTACT_LOST") for c in codes)
-            negative_frames[name] = (frames, dt, static["verdict"], r, entry["expectation"], release, "GRASP_SLIP")
+            negative_frames[name] = (frames, dt, static, r, release)
         elif name in NEGATIVE_EXPECTATION:
             entry["expectation"] = "REFUSED:" + NEGATIVE_EXPECTATION[name]
             entry["expectation_met"] = (r["outcome"] != "RECEIVING_HOLD_QUALIFIED"
                                         and any(c.startswith(NEGATIVE_EXPECTATION[name]+":") for c in codes)
-                                        and static["verdict"] != "STATIC_EQUILIBRIUM_CERTIFIED")
-            negative_frames[name] = (frames, dt, static["verdict"], r, entry["expectation"], None, NEGATIVE_EXPECTATION[name])
+                                        and static["verdict"] == "ACTUATOR_INFEASIBLE")
+            negative_frames[name] = (frames, dt, static, r, None)
         else:
             entry["expectation"] = "QUALIFIED"
             entry["expectation_met"] = r["outcome"] == "RECEIVING_HOLD_QUALIFIED"
@@ -255,9 +259,12 @@ def run(out, quick=False):
     red_refused = red_eval["outcome"] != "RECEIVING_HOLD_QUALIFIED" and red_static != "STATIC_EQUILIBRIUM_CERTIFIED"
     anthro = {n: results[n]["expectation_met"] for n in ANTHROPOMETRIC if n in results}
     receipt = full_receipt(plants)
-    for name, (fr, dtc, sv, res, exp, onset, code) in negative_frames.items():
-        results[name]["failure_signature"] = case_failure_signature(
-            name, fr, dtc, sv, res, exp, receipt, onset_s=onset, required_code=code)
+    for name, (fr, dtc, st, res, onset) in negative_frames.items():
+        signature = case_failure_signature(name, fr, dtc, st, res, receipt, transition_s=onset,
+                                           arm_actuator_suffixes=ARM_ACTUATORS)
+        problems = case_signature_problems(name, signature)
+        results[name].update(failure_signature=signature, failure_signature_problems=problems)
+        results[name]["expectation_met"] &= not problems
     report = dict(issue="RES-624", **source_receipt(), receipt=receipt, scope="declared Human V2 computational model; "
                   "20 kg unplated bar; static overhead POWER receiving hold, not a lift or catch",
                   red_canary=dict(static_verdict=red_static, outcome=red_eval["outcome"], reason=str(red_eval.get("reason")),

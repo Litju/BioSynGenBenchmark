@@ -23,46 +23,45 @@ def positive_case():
                               hand_support_ratio_min=.998, floor_vertical_over_weight_mean=1.0))
 
 
-def identity():
-    return dict(head="h", mujoco="3.3.7", scipy="1.17.1", numpy="2.4.4",
-                evaluator={"receiving": "e1"}, model_parameter_set_sha256="model", controller="c")
+def negative_case(name, receipt):
+    from biosyngen_benchmark.negative_signature import CAPACITY, REQUIRED_EVENTS, SIGNATURE_VERSION
 
-
-def negative_case(kind="capacity"):
-    if kind == "capacity":
-        return dict(static_verdict="ACTUATOR_INFEASIBLE", outcome="NUMERICAL_NOT_QUALIFIED",
-                    expectation="REFUSED:ACTUATOR_INFEASIBLE", expectation_met=True, all_failures=[],
-                    failure_signature=dict(expected="REFUSED:ACTUATOR_INFEASIBLE", observed="NUMERICAL_NOT_QUALIFIED",
-                                           reason="SYSTEM_BALANCE_OPEN_UNDECLARED_LOAD",
-                                           first_event=dict(code="NUMERICAL_NOT_QUALIFIED",
-                                                            reason="SYSTEM_BALANCE_OPEN_UNDECLARED_LOAD", t_s=.012),
-                                           contact_loss_s=.02, actuator_saturation_s=.012,
-                                           qualified_prefix=dict(outcome="NUMERICAL_NOT_QUALIFIED", support_ratio=.68,
-                                                                 support_share=dict(l=.40, r=.28),
-                                                                 bar_displacement_m=.010),
-                                           identity=identity()))
-    return dict(static_verdict="STATIC_EQUILIBRIUM_CERTIFIED", outcome="NUMERICAL_NOT_QUALIFIED",
-                expectation="pre-release QUALIFIED and post-release GRASP_SLIP", expectation_met=True, all_failures=[],
-                failure_signature=dict(expected="pre-release QUALIFIED and post-release GRASP_SLIP",
-                                       observed="NUMERICAL_NOT_QUALIFIED", reason="GRASP_SLIP",
-                                       first_event=dict(code="GRASP_SLIP", reason="CONTACT_LOST", t_s=1.006),
-                                       contact_loss_s=1.006, actuator_saturation_s=None,
-                                       qualified_prefix=dict(outcome="RECEIVING_HOLD_QUALIFIED", support_ratio=1.0003,
-                                                             support_share=dict(l=.4996, r=.5007),
-                                                             bar_displacement_m=.0004),
-                                       identity=identity()))
+    code, reason = REQUIRED_EVENTS[name]
+    event = dict(code=code, reason=reason, t_s=.1 if name == CAPACITY else 1.006)
+    signature = dict(version=SIGNATURE_VERSION, case=name, first_event=event,
+                     diagnostics=dict(failures=[dict(outcome=code, reason=reason)], first_events=[event]),
+                     identity={k: receipt[k] for k in ("head", "mujoco", "scipy", "numpy")})
+    signature["identity"].update(evaluator=receipt["evaluator"]["sha256"],
+                                 controller=receipt["controller"]["identity"],
+                                 model_parameter_set_sha256="2" * 64)
+    if name == CAPACITY:
+        signature.update(arm_saturation_s=0., arm_saturation=dict(t_s=0., actuator="l_sh_flex", force=9., capacity=9.),
+                         static_proof=dict(code=code, bounded_status=2, unbounded_status=0, max_utilization=2.,
+                                           max_generalized_residual=0., residual_tolerance=1e-7),
+                         qualified_prefix=dict(duration_s=0., outcome="STATIC_ACTUATOR_INFEASIBLE"))
+    else:
+        signature.update(contact_loss_s=1.006, commanded_transition_s=1.,
+                         qualified_prefix=dict(duration_s=.998, outcome="RECEIVING_HOLD_QUALIFIED", support_ratio=1.0003,
+                                               support_share=dict(l=.4996, r=.5007), bar_displacement_m=.0004,
+                                               active_frame_fraction=dict(l=1., r=1.), relative_tilt_deg=dict(l=.1, r=.1)))
+    return dict(static_verdict=code if name == CAPACITY else "STATIC_EQUILIBRIUM_CERTIFIED",
+                outcome="NUMERICAL_NOT_QUALIFIED", expectation="synthetic negative", expectation_met=True,
+                all_failures=[], failure_signature=signature)
 
 
 def adversarial():
-    return {
-        "external_support_hand_load_5pct": dict(
-            expected="GRASP_UNSUPPORTED", observed="GRASP_UNSUPPORTED", reason="INSUFFICIENT_HAND_SUPPORT",
-            signature=dict(expected="GRASP_UNSUPPORTED", observed="GRASP_UNSUPPORTED", reason="INSUFFICIENT_HAND_SUPPORT")),
-        "declared_friction_violated": dict(
-            expected="CONTACT_INADMISSIBLE", observed="CONTACT_INADMISSIBLE",
-            reason="[('OUTSIDE_FRICTION_CONE', 7.4, 140.1)]",
-            signature=dict(expected="CONTACT_INADMISSIBLE", observed="CONTACT_INADMISSIBLE", reason="OUTSIDE_FRICTION_CONE")),
+    from biosyngen_benchmark.negative_signature import SIGNATURE_VERSION
+
+    controls = {
+        "external_support_hand_load_5pct": ("GRASP_UNSUPPORTED", "INSUFFICIENT_HAND_SUPPORT"),
+        "declared_friction_violated": ("CONTACT_INADMISSIBLE", "OUTSIDE_FRICTION_CONE"),
+        "forged_pad_body_identity": ("GRASP_IDENTITY_UNADMISSIBLE", "GRASP_BODY_GEOM_MISMATCH"),
+        "forged_pad_contact_point": ("GRASP_IDENTITY_UNADMISSIBLE", "CONTACT_POINT_OFF_REGISTERED_INTERFACE"),
     }
+    return {name: dict(signature=dict(version=SIGNATURE_VERSION, challenge=name, expected=category,
+                                      observed=category, reason_codes=[reason]),
+                       diagnostics=[dict(reason=[(reason, "proximal_pad", 7.4)])])
+            for name, (category, reason) in controls.items()}
 
 
 def report():
@@ -70,11 +69,11 @@ def report():
     receipt = dict(**copy.deepcopy(canonical), worktree_clean=True, uncommitted_outside_evidence=[],
                    mujoco="3.3.7", scipy="1.17.1", numpy="2.4.4",
                    evaluator=dict(sha256={p: canonical["source_sha256"][p] for p in EVALUATOR}),
-                   runtime_source_sha256=canonical["source_sha256"].copy())
+                   runtime_source_sha256=canonical["source_sha256"].copy(), controller=dict(identity="controller"))
     q = dict(receipt=receipt,
              final_verdict="OVERALL_DECLARED_SCOPE_QUALIFIED",
-             cases=dict(nominal_2s=positive_case(), finger_release_at_1s=negative_case("release"),
-                        arm_capacity_half_threshold=negative_case("capacity")),
+             cases=dict(nominal_2s=positive_case(), finger_release_at_1s=negative_case("finger_release_at_1s", receipt),
+                        arm_capacity_half_threshold=negative_case("arm_capacity_half_threshold", receipt)),
              adversarial=adversarial(),
              contact_model_sensitivity=dict(pyramidal_cone="NUMERICAL_NOT_QUALIFIED"))
     receipt["models"] = {name: dict(declared_spec={"profile": "synthetic"}, declared_mjcf_sha256="1" * 64,
@@ -144,12 +143,16 @@ class NegativeSignatureComparison(unittest.TestCase):
             sig["post_impact_trajectory"] = [0.1, 0.2, 0.3]  # not part of the signature comparison
             sig["secondary_failures"] = ["NUMERICAL_NOT_QUALIFIED:ANGULAR_MOMENTUM_REFERENCE_MISMATCH"]
             sig["support_chatter"] = 0.123
+            capacity = q["cases"]["arm_capacity_half_threshold"]["failure_signature"]
+            capacity["diagnostics"]["reason"] = "ANGULAR_ATTITUDE_REFERENCE_MISMATCH"
+            for name in ("declared_friction_violated", "forged_pad_body_identity", "forged_pad_contact_point"):
+                q["adversarial"][name]["diagnostics"] = [dict(reason=[("other eligible pad", 8.2)])]
         r = self.run_compare(mutate)
         self.assertEqual(r["outcome"], "PLATFORMS_CONSISTENT", r["problems"])
 
     def test_different_primary_mechanism_fails(self):
         r = self.run_compare(lambda q, n: q["cases"]["finger_release_at_1s"]["failure_signature"].update(
-            reason="ACTUATOR_INFEASIBLE"))
+            first_event=dict(code="ACTUATOR_INFEASIBLE", reason="CAPACITY", t_s=1.006)))
         self.assertEqual(r["outcome"], "PLATFORM_COMPARISON_FAILED")
 
     def test_different_first_contact_loss_beyond_tolerance_fails(self):
@@ -164,7 +167,7 @@ class NegativeSignatureComparison(unittest.TestCase):
 
     def test_different_pre_failure_support_fails(self):
         def mutate(q, n):
-            q["cases"]["arm_capacity_half_threshold"]["failure_signature"]["qualified_prefix"].update(support_ratio=.80)
+            q["cases"]["finger_release_at_1s"]["failure_signature"]["qualified_prefix"].update(support_ratio=.80)
         r = self.run_compare(mutate)
         self.assertEqual(r["outcome"], "PLATFORM_COMPARISON_FAILED")
 
@@ -192,10 +195,39 @@ class NegativeSignatureComparison(unittest.TestCase):
         r = self.run_compare(lambda q, n: q["cases"]["arm_capacity_half_threshold"].pop("failure_signature"))
         self.assertEqual(r["outcome"], "PLATFORM_COMPARISON_FAILED")
 
+    def test_agreeing_invalid_signatures_fail(self):
+        for field, value in (("first_event", None), ("identity", {}), ("contact_loss_s", float("nan")),
+                             ("commanded_transition_s", float("inf")), ("qualified_prefix", {"duration_s": .99})):
+            with self.subTest(field=field):
+                result = self.run_compare(lambda q, n: q["cases"]["finger_release_at_1s"]["failure_signature"].update(
+                    {field: value}), both=True)
+                self.assertEqual(result["outcome"], "PLATFORM_COMPARISON_FAILED")
+
+    def test_capacity_saturation_without_static_infeasibility_fails(self):
+        def mutate(q, n):
+            q["cases"]["arm_capacity_half_threshold"]["failure_signature"]["static_proof"]["bounded_status"] = 4
+        result = self.run_compare(mutate, both=True)
+        self.assertEqual(result["outcome"], "PLATFORM_COMPARISON_FAILED")
+
+    def test_invalid_tolerances_fail(self):
+        from biosyngen_benchmark.negative_signature import compare_case_signatures
+        q, _ = report()
+        signature = q["cases"]["finger_release_at_1s"]["failure_signature"]
+        for value in (0, -1, float("nan"), float("inf"), "0.02"):
+            with self.subTest(value=value):
+                self.assertTrue(compare_case_signatures(signature, signature, onset_tolerance_s=value))
+
+    def test_agreeing_missing_or_nonfinite_numeric_evidence_fails(self):
+        def mutate(q, n):
+            q["cases"]["nominal_2s"]["evidence"]["bar_displacement_in_hand_m"] = float("nan")
+            n["energy"]["relative_to_gross_flux"] = float("inf")
+        result = self.run_compare(mutate, both=True)
+        self.assertEqual(result["outcome"], "PLATFORM_COMPARISON_FAILED")
+
     def test_adversarial_generic_refusal_with_different_mechanism_fails(self):
         def mutate(q, n):
             q["adversarial"]["external_support_hand_load_5pct"]["signature"].update(
-                observed="GRASP_UNSUPPORTED", reason="CONTACT_SITE_SLIP_EXCEEDS_GRIP")
+                observed="GRASP_UNSUPPORTED", reason_codes=["CONTACT_SITE_SLIP_EXCEEDS_GRIP"])
         r = self.run_compare(mutate)
         self.assertEqual(r["outcome"], "PLATFORM_COMPARISON_FAILED")
 

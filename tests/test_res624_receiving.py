@@ -62,7 +62,10 @@ class ReceivingGates(unittest.TestCase):
         self.assertLess(t, 1)
         p = clone(HumanV2Spec(), self.nominal["qpos"])
         _scale_arm_capacity(p, ARM_CAPACITY_CHALLENGE_SCALE)
-        self.assertEqual(qualify_static(p)["verdict"], "ACTUATOR_INFEASIBLE")
+        result = qualify_static(p, prove_capacity_refusal=True)
+        self.assertEqual(result["verdict"], "ACTUATOR_INFEASIBLE")
+        self.assertEqual(result["certificate"]["bounded_status"], 2)
+        self.assertEqual(result["certificate"]["unbounded_status"], 0)
 
     def test_forward_hold_red_window_is_contact_supported(self):
         from scripts.res624_receiving_campaign import frame_metrics, run_case

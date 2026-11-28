@@ -214,7 +214,7 @@ def self_intersections(plant, tolerance_m=1e-4):
     return dict(pairs_checked=len(human)*(len(human)-1)//2, penetrating=hits, min_distance_m=float(worst))
 
 
-def certify(plant, actuator_scale=1.0, margin_m=CONTACT_MARGIN_M):
+def certify(plant, actuator_scale=1.0, margin_m=CONTACT_MARGIN_M, *, prove_capacity_refusal=False):
     """Static equilibrium certificate of the current Human V2 configuration."""
     m, d = plant.model, plant.data
     shaft = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, "bar_shaft")
@@ -226,13 +226,16 @@ def certify(plant, actuator_scale=1.0, margin_m=CONTACT_MARGIN_M):
             or ({c["geom1"], c["geom2"]} & {floor} and {c["geom1"], c["geom2"]} & set(soles))]
     kept = {id(c) for c in keep}
     other = [c for c in rows if id(c) not in kept and c["dist"] < 0]
-    cert = generalized_equilibrium(m, d, keep, actuator_scale=actuator_scale)
+    cert = generalized_equilibrium(m, d, keep, actuator_scale=actuator_scale,
+                                   prove_capacity_refusal=prove_capacity_refusal)
     out = dict(code=cert["code"], feasible=cert["feasible"], contacts=len(keep),
                hand_contacts=sum(1 for c in keep if shaft in (c["geom1"], c["geom2"])),
                floor_contacts=sum(1 for c in keep if floor in (c["geom1"], c["geom2"])),
                undeclared_penetrations=[(mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_GEOM, c["geom1"]),
                                          mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_GEOM, c["geom2"]), c["dist"]) for c in other],
                max_penetration_m=float(-min((c["dist"] for c in keep), default=0)))
+    if prove_capacity_refusal:
+        out.update(bounded_status=cert.get("bounded_status"), unbounded_status=cert.get("unbounded_status"))
     if "actuator_force" not in cert:
         return out
     forces = [np.asarray(f) for f in cert["contact_forces"]]
@@ -267,8 +270,8 @@ def certify(plant, actuator_scale=1.0, margin_m=CONTACT_MARGIN_M):
     return out
 
 
-def qualify_static(plant, actuator_scale=1.0):
-    cert = certify(plant, actuator_scale)
+def qualify_static(plant, actuator_scale=1.0, *, prove_capacity_refusal=False):
+    cert = certify(plant, actuator_scale, prove_capacity_refusal=prove_capacity_refusal)
     si = self_intersections(plant)
     if not cert["feasible"]:
         verdict = cert["code"]

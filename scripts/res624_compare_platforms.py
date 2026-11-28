@@ -14,16 +14,11 @@ must be identical. The measured quantities must agree within tolerances far belo
   * bar trajectory refinement           both platforms: differences < 1 mm and decreasing with dt. The ratio of
                                         two ~1e-5 m differences is noise-amplified by contact chatter across
                                         platforms (hosted measurement 1.88 vs 2.37), so it is reported, not gated.
-  * physical negative controls (release, halved arm capacity) are compared through a predeclared physical
-    failure signature: required/observed category, primary reason, first failure and contact-loss event
-    (within 20 ms), pre-failure qualified interval, support ratio/share and bar displacement (within the
-    declared tolerances), and model/solver/source identity. Incidental post-impact trajectories, secondary
-    failure categories and force chatter are reported, not gated. A different primary mechanism, a
-    different first contact-loss event beyond tolerance, different pre-failure support, a different
-    source/solver identity or a missing signature fails the comparison.
-  * frame-level adversarial controls are compared on expected/observed/primary reason, not merely on a
-    generic refusal.
-  * exact Git HEAD, MuJoCo, SciPy and NumPy versions must match.
+  * physical negative controls must establish the required contact-loss or actuator-capacity mechanism.
+    Their event times must agree within 50 ms. The release also requires a qualified pre-release hold.
+  * frame-level adversarial controls must refuse for the same declared mechanism.
+  * exact Git commit, tree, source, solver, intervention, declared model and selected compiled parameters
+    must match across the pinned MuJoCo, SciPy and NumPy environments.
 """
 from __future__ import annotations
 
@@ -33,8 +28,10 @@ import re
 import sys
 from pathlib import Path
 
-from biosyngen_benchmark.negative_signature import compare_case_signatures
-from scripts.res624_receipt import EVALUATOR, source_identity
+from biosyngen_benchmark.negative_signature import (
+    CAPACITY, RELEASE, REQUIRED_ADVERSARIAL_CODES, REQUIRED_EVENTS, adversarial_key, compare_case_signatures, finite_number,
+)
+from scripts.res624_receipt import EVALUATOR, runtime_source_sha256, source_identity
 
 TOL = dict(displacement_m=1e-3, ratio=1e-2, energy_relative=5e-3, trajectory_m=1e-3,
            failure_onset_s=5e-2, pre_failure_support=1e-2, pre_failure_displacement_m=1e-3)
@@ -75,6 +72,13 @@ def model_problems(name, model_a, model_b):
 
 
 def compare(root):
+    try:
+        return _compare(root)
+    except (AttributeError, KeyError, OSError, OverflowError, TypeError, ValueError) as exc:
+        return dict(outcome="PLATFORM_COMPARISON_FAILED", problems=[f"invalid comparison evidence: {exc}"])
+
+
+def _compare(root):
     plats = sorted(p.name.removeprefix("human-v2-receiving-") for p in Path(root).glob("human-v2-receiving-*"))
     if len(plats) != 2:
         return dict(outcome="PLATFORM_COMPARISON_FAILED", reason=f"expected two platform artifacts, found {plats}")
@@ -91,8 +95,11 @@ def compare(root):
     for key in ("head", "mujoco", "scipy", "numpy"):
         if qa["receipt"][key] != qb["receipt"][key]:
             problems.append(f"receipt {key} differs: {qa['receipt'][key]} vs {qb['receipt'][key]}")
-    if qa["final_verdict"] != qb["final_verdict"]:
-        problems.append("final verdict differs")
+    for plat, q in ((a, qa), (b, qb)):
+        if q.get("final_verdict") != "OVERALL_DECLARED_SCOPE_QUALIFIED":
+            problems.append(f"{plat} overall declared scope did not qualify")
+        if not REQUIRED_EVENTS.keys() <= q["cases"].keys():
+            problems.append(f"{plat} required physical negative cases missing")
     ma, mb = (q["receipt"].get("models") or {} for q in (qa, qb))
     for name in sorted(set(qa["cases"]) | set(qb["cases"])):
         ca, cb = qa["cases"].get(name), qb["cases"].get(name)
@@ -103,7 +110,9 @@ def compare(root):
         ia, ib = ca.get("intervention"), cb.get("intervention")
         if not isinstance(ia, dict) or not isinstance(ib, dict) or ia.keys() != {"modifier", "duration_s", "controls"} or ia != ib:
             problems.append(f"{name} intervention missing or differs")
-        negative = ca["expectation"] != "QUALIFIED"
+        if ca.get("expectation_met") is not True or cb.get("expectation_met") is not True:
+            problems.append(f"{name} qualification expectation failed or missing")
+        negative = name in REQUIRED_EVENTS
         if negative:
             for k in ("static_verdict", "expectation_met"):
                 if ca[k] != cb[k]:
@@ -112,54 +121,75 @@ def compare(root):
                 ca.get("failure_signature"), cb.get("failure_signature"),
                 onset_tolerance_s=TOL["failure_onset_s"], support_tolerance=TOL["pre_failure_support"],
                 displacement_tolerance_m=TOL["pre_failure_displacement_m"])]
+            for plat, q, c, model in ((a, qa, ca, ma.get(name)), (b, qb, cb, mb.get(name))):
+                receipt = q["receipt"]
+                signature = c.get("failure_signature")
+                expected_identity = {k: receipt.get(k) for k in ("head", "mujoco", "scipy", "numpy")}
+                expected_identity.update(evaluator=receipt["evaluator"]["sha256"],
+                                         controller=(receipt.get("controller") or {}).get("identity"),
+                                         model_parameter_set_sha256=(model or {}).get("parameter_set_sha256"))
+                if not isinstance(signature, dict) or signature.get("identity") != expected_identity:
+                    problems.append(f"{plat} {name} negative identity does not match its qualification receipt")
+                elif name == CAPACITY and c.get("static_verdict") != "ACTUATOR_INFEASIBLE":
+                    problems.append(f"{plat} {name} static verdict does not establish actuator infeasibility")
+                elif name == RELEASE and signature.get("commanded_transition_s") != c["intervention"]["controls"].get("release_at_s"):
+                    problems.append(f"{plat} {name} release command does not match its qualification receipt")
             fa = (ca.get("failure_signature") or {}).get("first_event") or {}
             fb = (cb.get("failure_signature") or {}).get("first_event") or {}
-            if fa.get("t_s") is not None and fb.get("t_s") is not None:
+            if finite_number(fa.get("t_s")) and finite_number(fb.get("t_s")):
                 deltas[f"{name}.failure_onset_s"] = abs(float(fa["t_s"])-float(fb["t_s"]))
             pa = (ca.get("failure_signature") or {}).get("qualified_prefix") or {}
             pb = (cb.get("failure_signature") or {}).get("qualified_prefix") or {}
-            if pa.get("support_ratio") is not None and pb.get("support_ratio") is not None:
+            if finite_number(pa.get("support_ratio")) and finite_number(pb.get("support_ratio")):
                 deltas[f"{name}.pre_failure_support"] = abs(float(pa["support_ratio"])-float(pb["support_ratio"]))
         else:
-            for k in ("static_verdict", "outcome", "all_failures", "expectation_met"):
+            if any(c.get("expectation") != "QUALIFIED" or c.get("outcome") != "RECEIVING_HOLD_QUALIFIED" for c in (ca, cb)):
+                problems.append(f"{name} positive hold did not qualify")
+            for k in ("static_verdict", "outcome", "all_failures"):
                 if ca[k] != cb[k]:
                     problems.append(f"{name}.{k}: {ca[k]} vs {cb[k]}")
             ea, eb = ca["evidence"], cb["evidence"]
             for k, tol in (("bar_displacement_in_hand_m", TOL["displacement_m"]), ("hand_support_ratio_mean", TOL["ratio"]),
                            ("floor_vertical_over_weight_mean", TOL["ratio"])):
-                if k in ea and k in eb:
+                if finite_number(ea.get(k)) and finite_number(eb.get(k)):
                     d = abs(ea[k]-eb[k])
                     deltas[f"{name}.{k}"] = d
                     if d > tol:
                         problems.append(f"{name}.{k} differs by {d:.3e} > {tol}")
-    for name in sorted(set(qa.get("adversarial", {})) | set(qb.get("adversarial", {}))):
+                else:
+                    problems.append(f"{name}.{k} missing or nonfinite")
+    adversarial_names = set(qa.get("adversarial", {})) | set(qb.get("adversarial", {})) | REQUIRED_ADVERSARIAL_CODES.keys()
+    for name in sorted(adversarial_names):
         aa = (qa.get("adversarial") or {}).get(name)
         ab = (qb.get("adversarial") or {}).get(name)
         if aa is None or ab is None:
             problems.append(f"adversarial {name} missing on one platform")
             continue
-        sa, sb = aa.get("signature"), ab.get("signature")
-        if not sa or not sb:
-            problems.append(f"adversarial {name}: negative signature missing")
-            continue
-        for key in ("expected", "observed", "reason"):
-            if sa.get(key) != sb.get(key):
-                problems.append(f"adversarial {name}.{key}: {sa.get(key)} vs {sb.get(key)}")
-    if na["checks"] != nb["checks"]:
-        problems.append("numerical-verification checks differ")
-    d = abs(na["energy"]["relative_to_gross_flux"]-nb["energy"]["relative_to_gross_flux"])
-    deltas["energy"] = d
-    if d > TOL["energy_relative"]:
-        problems.append(f"energy differs by {d:.3e}")
+        ka, kb = adversarial_key(name, aa.get("signature")), adversarial_key(name, ab.get("signature"))
+        if ka is None or kb is None or ka != kb or not aa.get("diagnostics") or not ab.get("diagnostics"):
+            problems.append(f"adversarial {name} mechanism missing or differs: {ka} vs {kb}")
+    if na["checks"] != nb["checks"] or not na["checks"] or any(v is not True for v in na["checks"].values()):
+        problems.append("numerical-verification checks failed, missing or differ")
+    energy = [n["energy"].get("relative_to_gross_flux") for n in (na, nb)]
+    if all(finite_number(x) for x in energy):
+        deltas["energy"] = abs(energy[0]-energy[1])
+        if deltas["energy"] > TOL["energy_relative"]:
+            problems.append(f"energy differs by {deltas['energy']:.3e}")
+    else:
+        problems.append("energy residual missing or nonfinite")
     for plat, n in ((a, na), (b, nb)):
         order = n["energy_refinement"]["observed_order"]
-        if not all(o is not None and abs(o-1) <= .1 for o in order):
+        if len(order) != 2 or not all(finite_number(o) and abs(o-1) <= .1 for o in order):
             problems.append(f"{plat} energy-ledger observed order {order} not 1 +/- 0.1")
         t = n["timestep_refinement"]
         d1, d2 = t["bar_traj_max_diff_1ms_vs_0p5ms_m"], t["bar_traj_max_diff_0p5ms_vs_0p25ms_m"]
-        if not (d2 < d1 < TOL["trajectory_m"]):
-            problems.append(f"{plat} trajectory refinement not converging below 1 mm: {d1:.3e}, {d2:.3e}")
-    deltas["refinement_ratio_informational"] = abs(na["timestep_refinement"]["observed_ratio"]-nb["timestep_refinement"]["observed_ratio"])
+        if not all(finite_number(x) for x in (d1, d2)) or not 0 <= d2 < d1 < TOL["trajectory_m"]:
+            problems.append(f"{plat} trajectory refinement not converging below 1 mm: {d1}, {d2}")
+    ratios = [n["timestep_refinement"].get("observed_ratio") for n in (na, nb)]
+    if all(finite_number(x) for x in ratios):
+        deltas["refinement_ratio_informational"] = abs(ratios[0]-ratios[1])
+    else:
+        problems.append("trajectory refinement ratio missing or nonfinite")
     return dict(outcome="PLATFORMS_CONSISTENT" if not problems else "PLATFORM_COMPARISON_FAILED", platforms=plats,
                 tolerances=TOL, max_deltas=deltas, problems=problems,
                 bitwise_equal_numerical_fingerprint=na["fingerprint"]["sha256"] == nb["fingerprint"]["sha256"],
@@ -171,6 +201,8 @@ def main(argv=None):
     ap.add_argument("--root", required=True)
     ap.add_argument("--out", required=True)
     a = ap.parse_args(argv)
+    _, permitted = source_identity()
+    runtime_source_sha256(permitted)
     r = compare(a.root)
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     Path(a.out).write_text(json.dumps(r, indent=2, sort_keys=True)+"\n", encoding="utf-8")
