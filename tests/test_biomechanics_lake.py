@@ -141,7 +141,7 @@ class LakeTests(unittest.TestCase):
 
 
     def test_result_bundle_custody_and_lineage(self):
-        from biosyngen_benchmark.lake_results import verify_result
+        from biosyngen_benchmark.lake_results import publish_evaluation, publish_result, read_published_result, verify_result
 
         self.publish()
         output = self.root / "result-custody-test"
@@ -165,6 +165,31 @@ class LakeTests(unittest.TestCase):
         )
         self.assertEqual(verify_result(self.lake, "pilot", "1", output, bundle, specification, attempt)["status"],
                          "VERIFIED_RESULT_CUSTODY")
+        args = (self.lake, "pilot", "1", output, bundle, specification, attempt)
+        with self.assertRaises(FileNotFoundError):
+            read_published_result(self.lake, "test-attempt")
+        published = publish_result(*args)
+        self.assertEqual(published, publish_result(*args))
+        self.assertEqual(read_published_result(self.lake, "test-attempt"), bundle)
+        changed = dict(attempt, native_build="5" * 64)
+        changed_bundle = dict(bundle, attempt=lake.digest(lake.canonical(changed)))
+        with self.assertRaisesRegex(ValueError, "immutable collision"):
+            publish_result(*args[:4], changed_bundle, specification, changed)
+        reference = self.root / "reference"
+        reference.write_bytes(b"protected fixture")
+        ref_sha = lake.digest(reference.read_bytes())
+        evaluation = self.record("EvaluationReceipt", execution_id="evaluation", specification=receipt_sha,
+                                 result_bundle=published["manifest"], protected_reference=ref_sha,
+                                 outcomes=receipt_sha, disposition="REFUSED")
+        with self.assertRaises(FileNotFoundError):
+            publish_evaluation(self.lake, "test-attempt", evaluation, output / "receipt.txt", output / "receipt.txt")
+        self.lake._write(self.root / "staged-reference", self.lake._zone_object("protected", ref_sha),
+                         reference.read_bytes())
+        eval_args = (self.lake, "test-attempt", evaluation, output / "receipt.txt", output / "receipt.txt")
+        evaluation_publication = publish_evaluation(*eval_args)
+        self.assertEqual(evaluation_publication, publish_evaluation(*eval_args))
+        self.assertFalse(self.lake._object(ref_sha).exists())
+        self.assertFalse(self.lake._zone_object("results", evaluation_publication["manifest"]).exists())
         for field, replacement in (("dataset_manifest", "0" * 64), ("consumed", ["0" * 64]),
                                    ("acquisition_id", "wrong-acquisition"), ("attempt", "0" * 64)):
             with self.subTest(field=field), self.assertRaisesRegex(ValueError, "result"):

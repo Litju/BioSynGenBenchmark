@@ -66,3 +66,19 @@ package. The witness binds the exact extracted `SOURCE/manifest.json` SHA-256
 and covers the ideal apparatus only. The separate capture authority still
 controls synchronization, including the jitter refusal. The deadlift package
 is unchanged. Versions 1 and 2 remain immutable.
+
+## Immutable result and evaluation publication
+
+Use `publish-result DATASET VERSION ARTIFACT_DIRECTORY BUNDLE SPECIFICATION
+ATTEMPT` with the same inputs as `validate-result`. It installs exact result
+bytes and canonical records under `results/objects/sha256`, then finalizes
+`results/plate2bar/<attempt_id>.json`. Use `get-result ATTEMPT_ID` to resolve
+the finalized bundle and verify its object inventory.
+
+The evaluator uses `publish-evaluation ATTEMPT_ID RECEIPT SPECIFICATION
+OUTCOMES` after the named result has been finalized and the reference steward
+has registered the exact reference in the protected object store. Both
+supplied file hashes must match the evaluation receipt. Evaluator objects and
+the finalization marker under `evaluations/protected` require evaluator ACLs.
+Neither command confers scientific acceptance. Retries with identical content
+are idempotent. Changed content under the same identity is refused.

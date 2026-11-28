@@ -173,8 +173,21 @@ class Lake:
         install(staged, final, (digest(data), len(data)))
 
     def _object(self, sha):
+        return self._zone_object("source", sha)
+
+    def _zone_object(self, zone, sha):
+        require(zone in ("source", "results", "protected"), "invalid object zone")
         require(is_hex(sha, 64), "invalid object digest")
-        return guarded(self.root / "source/objects/sha256" / sha[:2] / sha)
+        return guarded(self.root / zone / "objects/sha256" / sha[:2] / sha)
+
+    def _install_artifact(self, staged, path, item, zone):
+        with staged.open("xb") as stream:
+            actual = fingerprint(path, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        require(actual == (item["sha256"], item["bytes"]), f"{zone} changed: {item['path']}")
+        install(staged, self._zone_object(zone, item["sha256"]), actual)
+        staged.unlink()
 
     def _dataset(self, dataset_id, version):
         for identity in (dataset_id, version):
@@ -261,14 +274,7 @@ class Lake:
             trial = stage / sha
             trial.mkdir()
             for index, item in enumerate(package["artifacts"]):
-                staged = trial / str(index)
-                with staged.open("xb") as stream:
-                    actual = fingerprint(base / item["path"], stream)
-                    stream.flush()
-                    os.fsync(stream.fileno())
-                require(actual == (item["sha256"], item["bytes"]), f"source changed: {item['path']}")
-                install(staged, self._object(item["sha256"]), actual)
-                staged.unlink()
+                self._install_artifact(trial / str(index), base / item["path"], item, "source")
             receipt_data = canonical(receipt)
             self._write(trial / "receipt", self.root / "catalog/publications" /
                         f"{package['generation_receipt']}.json", receipt_data)

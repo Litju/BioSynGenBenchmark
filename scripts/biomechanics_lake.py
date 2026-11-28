@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 from biosyngen_benchmark.lake import Lake, SPEC, read_record
-from biosyngen_benchmark.lake_results import verify_result
+from biosyngen_benchmark.lake_results import publish_evaluation, publish_result, read_published_result, verify_result
 
 
 def main():
@@ -28,11 +28,17 @@ def main():
     validate = commands.add_parser("validate-record")
     validate.add_argument("kind", choices=SPEC["records"])
     validate.add_argument("record", type=Path)
-    result_bundle = commands.add_parser("validate-result")
-    result_bundle.add_argument("dataset")
-    result_bundle.add_argument("version")
-    for field in ("artifacts", "bundle", "specification", "attempt"):
-        result_bundle.add_argument(field, type=Path)
+    for command in ("validate-result", "publish-result"):
+        result_bundle = commands.add_parser(command)
+        result_bundle.add_argument("dataset")
+        result_bundle.add_argument("version")
+        for field in ("artifacts", "bundle", "specification", "attempt"):
+            result_bundle.add_argument(field, type=Path)
+    commands.add_parser("get-result").add_argument("result_id")
+    evaluation = commands.add_parser("publish-evaluation")
+    evaluation.add_argument("result_id")
+    for field in ("evaluation", "specification", "outcomes"):
+        evaluation.add_argument(field, type=Path)
     args = parser.parse_args()
     try:
         if args.command == "validate-record":
@@ -47,13 +53,19 @@ def main():
                 result = lake.get_package(args.dataset, args.version, args.package)
             elif args.command == "extract":
                 result = lake.materialize_source(args.dataset, args.version, args.package, args.destination)
-            elif args.command == "validate-result":
-                result = verify_result(
+            elif args.command in ("validate-result", "publish-result"):
+                action = publish_result if args.command == "publish-result" else verify_result
+                result = action(
                     lake, args.dataset, args.version, args.artifacts,
                     read_record(args.bundle, "ResultBundleManifest"),
                     read_record(args.specification, "AnalysisSpecification"),
                     read_record(args.attempt, "AnalysisAttemptReceipt"),
                 )
+            elif args.command == "get-result":
+                result = read_published_result(lake, args.result_id)
+            elif args.command == "publish-evaluation":
+                result = publish_evaluation(lake, args.result_id, read_record(args.evaluation, "EvaluationReceipt"),
+                                            args.specification, args.outcomes)
             else:
                 dataset = read_record(args.dataset, "DatasetManifest")
                 submissions = [
