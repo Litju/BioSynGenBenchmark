@@ -106,10 +106,12 @@ def publish_cases(lake, first, consumer, handoff, dataset_id, version):
             require(manifest_sha == case["source_manifest_sha256"], "planar SOURCE manifest changed")
             witness = geometry_witness(case, manifest_sha)
             evidence_path = "DIAGNOSTICS/geometry_witness.json"
+            evidence_role = "geometry-witness"
             if case.get("disposition") == SLACK_REFUSAL:
                 witness = canonical({"source_manifest_sha256": manifest_sha, "status": SLACK_REFUSAL,
                                      "refusal": "SLACK_CABLE_VERTICAL_RECONSTRUCTION_REFUSED"})
                 evidence_path = "DIAGNOSTICS/slack_refusal.json"
+                evidence_role = "slack-refusal"
             capture_path = f"DIAGNOSTICS/{name}/capture_authority.json"
             capture = guarded(consumer / capture_path)
             require(verify_source(source, read(capture), bundle_root=consumer) == case["verified_source"],
@@ -132,7 +134,7 @@ def publish_cases(lake, first, consumer, handoff, dataset_id, version):
                 with (view / evidence_path).open("xb") as stream:
                     stream.write(witness)
                 artifacts.append(dict(path=evidence_path, sha256=digest(witness), bytes=len(witness),
-                                      media_type="application/json", role="geometry-witness"))
+                                      media_type="application/json", role=evidence_role))
                 artifacts.sort(key=lambda item: item["path"])
             acquisition_id = f"{execution_id}-{name}"
             model = dict(protocol=generated["protocol"], parameters=generated["parameters"],
