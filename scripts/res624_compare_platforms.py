@@ -33,6 +33,7 @@ import sys
 from pathlib import Path
 
 from biosyngen_benchmark.negative_signature import compare_case_signatures
+from scripts.res624_receipt import EVALUATOR, source_identity
 
 TOL = dict(displacement_m=1e-3, ratio=1e-2, energy_relative=5e-3, trajectory_m=1e-3,
            failure_onset_s=5e-2, pre_failure_support=1e-2, pre_failure_displacement_m=1e-3)
@@ -40,6 +41,25 @@ TOL = dict(displacement_m=1e-3, ratio=1e-2, energy_relative=5e-3, trajectory_m=1
 
 def load(root, name, platform):
     return json.loads((Path(root)/f"human-v2-receiving-{platform}"/name).read_text(encoding="utf-8"))
+
+
+def source_problems(platform, receipt, canonical, permitted):
+    if not isinstance(receipt, dict):
+        return [f"{platform} source receipt missing"]
+    problems = [f"{platform} receipt {key} differs from checkout" for key, value in canonical.items()
+                if receipt.get(key) != value]
+    if receipt.get("worktree_clean") is not True or receipt.get("uncommitted_outside_evidence") != []:
+        problems.append(f"{platform} receipt does not certify a clean source checkout")
+    evaluator = receipt.get("evaluator")
+    expected_evaluator = {p: canonical["source_sha256"][p] for p in EVALUATOR}
+    if not isinstance(evaluator, dict) or evaluator.get("sha256") != expected_evaluator:
+        problems.append(f"{platform} evaluator differs from checkout")
+    runtime = receipt.get("runtime_source_sha256")
+    if not isinstance(runtime, dict) or runtime.keys() != permitted.keys() or any(
+        not isinstance(runtime[p], str) or runtime[p] not in allowed for p, allowed in permitted.items()
+    ):
+        problems.append(f"{platform} runtime source differs from checkout")
+    return problems
 
 
 def compare(root):
@@ -50,6 +70,12 @@ def compare(root):
     problems, deltas = [], {}
     qa, qb = (load(root, "qualification/receiving_qualification.json", p) for p in plats)
     na, nb = (load(root, "gateF/numerical_verification.json", p) for p in plats)
+    canonical, permitted = source_identity()
+    for plat, q, n in ((a, qa, na), (b, qb, nb)):
+        problems.extend(source_problems(f"{plat} qualification", q.get("receipt"), canonical, permitted))
+        problems.extend(source_problems(f"{plat} numerical verification", n.get("receipt"), canonical, permitted))
+    if problems:
+        return dict(outcome="PLATFORM_COMPARISON_FAILED", platforms=plats, problems=problems)
     for key in ("head", "mujoco", "scipy", "numpy"):
         if qa["receipt"][key] != qb["receipt"][key]:
             problems.append(f"receipt {key} differs: {qa['receipt'][key]} vs {qb['receipt'][key]}")

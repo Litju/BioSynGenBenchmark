@@ -1,9 +1,19 @@
 """RES-624 Gate D: negative-case failure signatures and cross-platform falsifiers."""
 import copy
+import hashlib
 import json
 import tempfile
 import unittest
 from pathlib import Path
+from functools import cache
+from unittest.mock import patch
+
+from scripts.res624_receipt import EVALUATOR, runtime_source_sha256, source_identity
+
+
+@cache
+def repository_source():
+    return source_identity()
 
 
 def positive_case():
@@ -56,13 +66,18 @@ def adversarial():
 
 
 def report():
-    q = dict(receipt=dict(head="h", mujoco="3.3.7", scipy="1.17.1", numpy="2.4.4"),
+    canonical, _ = repository_source()
+    receipt = dict(**copy.deepcopy(canonical), worktree_clean=True, uncommitted_outside_evidence=[],
+                   mujoco="3.3.7", scipy="1.17.1", numpy="2.4.4",
+                   evaluator=dict(sha256={p: canonical["source_sha256"][p] for p in EVALUATOR}),
+                   runtime_source_sha256=canonical["source_sha256"].copy())
+    q = dict(receipt=receipt,
              final_verdict="OVERALL_DECLARED_SCOPE_QUALIFIED",
              cases=dict(nominal_2s=positive_case(), finger_release_at_1s=negative_case("release"),
                         arm_capacity_half_threshold=negative_case("capacity")),
              adversarial=adversarial(),
              contact_model_sensitivity=dict(pyramidal_cone="NUMERICAL_NOT_QUALIFIED"))
-    n = dict(checks=dict(x=True), energy=dict(relative_to_gross_flux=8e-5),
+    n = dict(receipt=copy.deepcopy(receipt), checks=dict(x=True), energy=dict(relative_to_gross_flux=8e-5),
              timestep_refinement=dict(observed_ratio=1.94, bar_traj_max_diff_1ms_vs_0p5ms_m=1.5e-5,
                                       bar_traj_max_diff_0p5ms_vs_0p25ms_m=7.9e-6),
              energy_refinement=dict(observed_order=[1.0, 1.0]), fingerprint=dict(sha256="f"))
@@ -70,19 +85,52 @@ def report():
 
 
 class NegativeSignatureComparison(unittest.TestCase):
-    def run_compare(self, mutate=None):
+    def run_compare(self, mutate=None, *, both=False):
         from scripts.res624_compare_platforms import compare
         with tempfile.TemporaryDirectory() as t:
             for plat in ("ubuntu-24.04", "windows-latest"):
                 q, n = report()
-                if mutate and plat == "windows-latest":
+                if mutate and (both or plat == "windows-latest"):
                     mutate(q, n)
                 d = Path(t)/f"human-v2-receiving-{plat}"
                 (d/"qualification").mkdir(parents=True)
                 (d/"gateF").mkdir()
                 (d/"qualification/receiving_qualification.json").write_text(json.dumps(q))
                 (d/"gateF/numerical_verification.json").write_text(json.dumps(n))
-            return compare(t)
+            with patch("scripts.res624_compare_platforms.source_identity", repository_source):
+                return compare(t)
+
+    def test_source_checkout_line_endings_compare_as_one_identity(self):
+        canonical, permitted = repository_source()
+        path = "scripts/res624_receipt.py"
+        variants = permitted[path] - {canonical["source_sha256"][path]}
+        self.assertEqual(len(variants), 1)
+        result = self.run_compare(lambda q, n: q["receipt"]["runtime_source_sha256"].update({path: next(iter(variants))}))
+        self.assertEqual(result["outcome"], "PLATFORMS_CONSISTENT", result["problems"])
+
+    def test_both_source_receipts_missing_or_forged_fail(self):
+        for key in ("source_git_blobs", "source_sha256", "runtime_source_sha256", "tree", "worktree_clean", "evaluator"):
+            with self.subTest(key=key):
+                result = self.run_compare(lambda q, n: q["receipt"].pop(key), both=True)
+                self.assertEqual(result["outcome"], "PLATFORM_COMPARISON_FAILED")
+        result = self.run_compare(lambda q, n: n["receipt"]["source_git_blobs"].update({EVALUATOR[0]: "0" * 40}), both=True)
+        self.assertEqual(result["outcome"], "PLATFORM_COMPARISON_FAILED")
+
+    def test_runtime_source_rejects_changed_mixed_or_missing_bytes(self):
+        with tempfile.TemporaryDirectory() as t:
+            path = Path(t) / "source.py"
+            valid = (b"x = 1\ny = 2\n", b"x = 1\r\ny = 2\r\n")
+            permitted = {str(path): {hashlib.sha256(data).hexdigest() for data in valid}}
+            for data in valid:
+                path.write_bytes(data)
+                self.assertIn(runtime_source_sha256(permitted)[str(path)], permitted[str(path)])
+            for data in (b"x = 0\ny = 2\n", b"x = 1\r\ny = 2\n", b"x = 1\ry = 2\r"):
+                path.write_bytes(data)
+                with self.assertRaises(ValueError):
+                    runtime_source_sha256(permitted)
+            path.unlink()
+            with self.assertRaises(FileNotFoundError):
+                runtime_source_sha256(permitted)
 
     def test_noisy_post_impact_trajectory_and_secondary_categories_pass(self):
         def mutate(q, n):
