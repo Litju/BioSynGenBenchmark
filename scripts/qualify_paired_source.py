@@ -1,7 +1,8 @@
-"""Read SOURCE only through installed Plate2bar APIs; never open generator truth.
+"""Historical Plate2Bar pilot for BSMB-TWO-EDGE-CAPTURE-1.0 only.
 
-Run with Plate2bar's qualified interpreter. Production source is unmodified.
-Output is a candidate execution receipt, not scientific qualification.
+Use the historically qualified product revision for replay. For current
+producer qualification use scripts.verify_paired_corpus. Current consumer
+execution belongs to Plate2Bar.
 """
 
 import argparse
@@ -27,16 +28,8 @@ sys.addaudithook(deny_reference_reads)
 os.environ.setdefault("PLATE2BAR_PROJECT_ROOT", str(
     Path(__file__).resolve().parents[1] / "runs/i3/res524/working/product-bootstrap"))
 
-from plate2bar_instrument.headless_application import Plate2barApplication
-from plate2bar_instrument.measurement import (ChannelMapping, DelimitedTextAdapter,
-    ImportProfile, SourceArtifact, TimebasePolicy, admit_force_component, admit_lpt_component,
-    import_open_bundle, admit_coupled_measurement_trial, ComponentPairingEvidence)
-from plate2bar_instrument.computation import (CanonicalTrialTimeline, ClockMapping,
-    ComputationRefusal, TimingUncertainty)
-from plate2bar_instrument.measurement.segmentation import MOTION_METHOD, FORCE_DEPARTURE_METHOD
-from plate2bar_instrument.measurement.segmentation_operating_profiles import FROZEN_V1
-
 STAMP = "2026-10-15T00:00:00Z"
+HISTORICAL_CAPTURE = "BSMB-TWO-EDGE-CAPTURE-1.0"
 
 
 def digest(path):
@@ -65,6 +58,9 @@ def validate_source(root):
 
 
 def import_stream(app, root, document, name, *, derived=False):
+    from plate2bar_instrument.measurement import (ChannelMapping, DelimitedTextAdapter,
+        ImportProfile, SourceArtifact, TimebasePolicy, admit_force_component, admit_lpt_component)
+
     force = name == "force"
     relative = "derived/vertical.csv" if derived else f"streams/{name}.csv"
     source = DelimitedTextAdapter(delimiter=",", numeric_fields=(
@@ -104,8 +100,10 @@ def import_stream(app, root, document, name, *, derived=False):
 
 
 def mapping_from_captures(component, document, root, name, timeline):
+    from plate2bar_instrument.computation import ClockMapping, TimingUncertainty
+
     captures = json.loads(document["operator_notes"])["sync_capture"]
-    if (captures["contract_id"] != "BSMB-TWO-EDGE-CAPTURE-1.0" or
+    if (captures["contract_id"] != HISTORICAL_CAPTURE or
             captures["recording_hashes"][name] != digest(root / f"streams/{name}.csv")):
         raise ValueError("SYNC_CAPTURE_RECORDING_MISMATCH")
     x0, x1 = captures["devices"][name]["edge_native_times_s"]
@@ -125,6 +123,18 @@ def mapping_from_captures(component, document, root, name, timeline):
 
 def execute(source, state_root, *, protocol):
     document = validate_source(source)
+    contract = json.loads(document["operator_notes"])["sync_capture"]["contract_id"]
+    if contract != HISTORICAL_CAPTURE:
+        raise ValueError(f"HISTORICAL_TWO_EDGE_PILOT_PROFILE_REFUSED: {contract}. "
+                         "Use scripts.verify_paired_corpus for current producer evidence.")
+
+    from plate2bar_instrument.headless_application import Plate2barApplication
+    from plate2bar_instrument.measurement import (import_open_bundle,
+        admit_coupled_measurement_trial, ComponentPairingEvidence)
+    from plate2bar_instrument.computation import CanonicalTrialTimeline, ComputationRefusal
+    from plate2bar_instrument.measurement.segmentation import MOTION_METHOD, FORCE_DEPARTURE_METHOD
+    from plate2bar_instrument.measurement.segmentation_operating_profiles import FROZEN_V1
+
     state_root.mkdir(parents=True, exist_ok=False)
     result = {"source_manifest_sha256": digest(source / "manifest.json"), "production_truth_access_count": 0,
               "truth_injection_count": 0, "protocol": protocol,
