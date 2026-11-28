@@ -39,6 +39,7 @@ KNOWN_GROUPS = {"FOOT_LEFT", "FOOT_RIGHT", "BENCH", "BAR_FLOOR", "RACK", "INTERN
 MOMENTUM_TOLERANCE = 1e-6
 FORCE_TOLERANCE = 1e-6
 KNOWN_CLAIMS = {"LINEAR_MOMENTUM_CLOSURE", "CONTACT_ADMISSIBILITY", "BILATERAL_FORCE", "ANATOMICAL_PHASES"}
+KNOWN_CLAIMS.add("ANGULAR_MOMENTUM_CLOSURE")
 
 
 def _finite(value) -> bool:
@@ -173,6 +174,175 @@ def _momentum(sub, states) -> tuple[float, float]:
     return px, pz
 
 
+def _angular_balance(sub):
+    """Newton-Euler balance about the fixed initial COM, including gravity.
+
+    Same relative numerical budget as linear momentum, scaled by initial
+    radius of gyration. This is a bounded planar invariant, not 3-D anatomy.
+    """
+    bodies, initial = sub["bodies"], sub["initial_body_states"]
+    mass = sum(b["mass_kg"] for b in bodies)
+    ox = sum(b["mass_kg"]*s[0] for b, s in zip(bodies, initial))/mass
+    oz = sum(b["mass_kg"]*s[1] for b, s in zip(bodies, initial))/mass
+
+    def angular(states):
+        return sum(b["inertia_kg_m2"]*s[5] + b["mass_kg"]*((s[0]-ox)*s[4]-(s[1]-oz)*s[3])
+                   for b, s in zip(bodies, states))
+
+    radius = math.sqrt(sum(b["inertia_kg_m2"] + b["mass_kg"]*((s[0]-ox)**2+(s[1]-oz)**2)
+                           for b, s in zip(bodies, initial))/mass)
+    duration = sub["frames"][-1]["t1"]-sub["frames"][0]["t0"]
+    tolerance = MOMENTUM_TOLERANCE*mass*sub["gravity_m_s2"]*duration*radius
+    original = angular(initial)
+    impulse = maximum = residual = 0.0
+    before = initial
+    impact_index = 0
+    external = set(sub["external_support_groups"])
+    for index, frame in enumerate(sub["frames"]):
+        h = frame["t1"]-frame["t0"]
+        impulse -= sum((s[0]-ox)*b["mass_kg"]*sub["gravity_m_s2"] for b, s in zip(bodies, before))*h
+        impulse += sum(((c["x"]-ox)*c["fz"]-(c["z"]-oz)*c["fx"])*h
+                       for c in frame["contacts"] if c["group"] in external)
+        while impact_index < len(sub["impulses"]) and sub["impulses"][impact_index]["t"] <= frame["t1"]:
+            impact = sub["impulses"][impact_index]
+            if impact["group"] in external:
+                impulse += (impact["x"]-ox)*impact["jz"]-(impact["z"]-oz)*impact["jx"]
+            impact_index += 1
+        residual = abs(angular(frame["body_states"])-original-impulse)
+        if not all(_finite(v) for v in (ox, oz, radius, tolerance, original, impulse, residual)):
+            return {"outcome": "INVALID", "code": "ANGULAR_NUMERIC_OVERFLOW"}
+        if index+1 == len(sub["frames"]) or sub["frames"][index+1]["t1"] != frame["t1"]:
+            maximum = max(maximum, residual)
+        before = frame["body_states"]
+    return dict(outcome="PASS" if maximum <= tolerance else "REJECTED",
+                code="PLANAR_ANGULAR_BALANCE", residual_kg_m2_s=residual,
+                max_prefix_residual_kg_m2_s=maximum, tolerance_kg_m2_s=tolerance,
+                reference_origin_m=[ox, oz], initial_radius_of_gyration_m=radius,
+                scope="Fixed-origin planar interval-end balance; no spatial or biological qualification")
+
+
+def energy_diagnostics(sub, *, joint_work_j, contact_dissipation_j,
+                       initial_stored_energy_j, final_stored_energy_j,
+                       numerical_projection_work_j, rigid_contact_work_estimate_j):
+    """Independent state-energy arithmetic; declared work is evidence, not an oracle.
+
+    An energy error budget and exact rigid-friction work are not supplied by
+    the V1 format, so a small residual cannot produce a qualified PASS.
+    """
+    quantities = dict(joint_work_j=joint_work_j, contact_dissipation_j=contact_dissipation_j,
+        initial_contact_stored_energy_j=initial_stored_energy_j,
+        final_contact_stored_energy_j=final_stored_energy_j,
+        numerical_projection_work_j=numerical_projection_work_j,
+        rigid_contact_work_estimate_j=rigid_contact_work_estimate_j)
+    if (_schema_problems(sub) or not all(_finite(v) for v in quantities.values()) or
+            min(contact_dissipation_j, initial_stored_energy_j, final_stored_energy_j) < 0):
+        return dict(outcome="INVALID", code="INVALID_ENERGY_EVIDENCE")
+    if not sub["frames"]:
+        return dict(outcome="NOT_EVALUABLE", code="NO_ENERGY_OBSERVATION")
+    def energy(states):
+        return sum(.5*b["mass_kg"]*(s[3]**2+s[4]**2)+.5*b["inertia_kg_m2"]*s[5]**2+
+                   b["mass_kg"]*sub["gravity_m_s2"]*s[1] for b, s in zip(sub["bodies"], states))
+    try:
+        residual = (energy(sub["frames"][-1]["body_states"])-energy(sub["initial_body_states"])+
+                    final_stored_energy_j-initial_stored_energy_j-joint_work_j+contact_dissipation_j)
+        adjusted = residual-numerical_projection_work_j
+    except OverflowError:
+        return dict(outcome="INVALID", code="ENERGY_NUMERIC_OVERFLOW")
+    if not _finite(residual) or not _finite(adjusted):
+        return dict(outcome="INVALID", code="ENERGY_NUMERIC_OVERFLOW")
+    return dict(outcome="NOT_EVALUABLE", code="NO_INDEPENDENT_ENERGY_ERROR_BUDGET",
+        raw_energy_residual_j=residual, projection_adjusted_residual_j=adjusted, **quantities,
+        limitation="Declared work is not independently observed; rigid contact work is approximate; projection is numerical")
+
+
+PASSIVE_DISSIPATION_ROUNDOFF = 1e-9   # relative to the summed |F . dp| magnitude
+
+
+def discrete_energy_ledger(sub, *, groups, joint_work_discrete_j, initial_stored_energy_j,
+                           final_stored_energy_j, numerical_projection_work_j,
+                           declared_contact_dissipation_j=None):
+    """RES-609 independent discrete work arithmetic from exported forces and states.
+
+    Contact work is recomputed here as sum F . (p_next - p) over consecutive
+    frames of each named contact in ``groups``; it never reads a generator
+    work channel. A passive nonadhesive contact that starts and ends with the
+    declared stored energies must dissipate: D = -W_contact - dU >= 0 up to
+    round-off, else PASSIVE_CONTACT_ENERGY_CREATION is REJECTED. The full
+    symplectic-step ledger dE - W_joint - W_contact + D_num - W_proj uses the
+    numerical dissipation D_num = sum 1/2 (m |dv|^2 + I dw^2) computed from
+    the exported states. Joint work stays declared evidence, so the closure is
+    reported with NO_PREDECLARED_ENERGY_BUDGET rather than promoted to PASS.
+    A declared dissipation, when supplied, must equal the recomputed one to
+    the same round-off scale (DECLARED_DISSIPATION_MISMATCH otherwise).
+    """
+    values = (joint_work_discrete_j, initial_stored_energy_j, final_stored_energy_j, numerical_projection_work_j)
+    if _schema_problems(sub) or not all(_finite(v) for v in values) or min(initial_stored_energy_j, final_stored_energy_j) < 0:
+        return dict(outcome="INVALID", code="INVALID_ENERGY_EVIDENCE")
+    frames = sub["frames"]
+    if len(frames) < 2:
+        return dict(outcome="NOT_EVALUABLE", code="NO_ENERGY_OBSERVATION")
+    groups = set(groups)
+    work = magnitude = 0.0
+    unpaired = 0
+    for frame, following in zip(frames, frames[1:]):
+        if following["t0"] != frame["t1"]:
+            return dict(outcome="INVALID", code="DISCONTINUOUS_FRAME_RECORD")
+        later = {c["name"]: c for c in following["contacts"]}
+        for c in frame["contacts"]:
+            if c["group"] not in groups:
+                continue
+            nxt = later.get(c["name"])
+            if nxt is None:
+                unpaired += abs(c["fx"]) + abs(c["fz"]) > 0.0
+                continue
+            term = c["fx"] * (nxt["x"] - c["x"]) + c["fz"] * (nxt["z"] - c["z"])
+            work += term
+            magnitude += abs(term)
+    final_load = sum(abs(c["fx"]) + abs(c["fz"]) for c in frames[-1]["contacts"] if c["group"] in groups)
+    if unpaired or final_load > 0.0:
+        return dict(outcome="NOT_EVALUABLE", code="CONTACT_DISPLACEMENT_NOT_OBSERVED",
+                    unpaired_loaded_samples=unpaired, final_interval_load_n=final_load)
+    bodies = sub["bodies"]
+    g = sub["gravity_m_s2"]
+
+    def energy(states):
+        return sum(.5*b["mass_kg"]*(s[3]**2+s[4]**2)+.5*b["inertia_kg_m2"]*s[5]**2+b["mass_kg"]*g*s[1]
+                   for b, s in zip(bodies, states))
+
+    numerical = 0.0
+    before = sub["initial_body_states"]
+    for frame in frames:
+        after = frame["body_states"]
+        numerical += sum(.5*b["mass_kg"]*((a[3]-o[3])**2+(a[4]-o[4])**2)+.5*b["inertia_kg_m2"]*(a[5]-o[5])**2
+                         for b, a, o in zip(bodies, after, before))
+        before = after
+    stored_change = final_stored_energy_j - initial_stored_energy_j
+    dissipated = -work - stored_change
+    # The last frame carries no load, so its (unobserved) displacement does no work.
+    change = energy(frames[-1]["body_states"]) - energy(sub["initial_body_states"])
+    closure = change - joint_work_discrete_j - work + numerical - numerical_projection_work_j
+    if not all(_finite(v) for v in (work, dissipated, numerical, closure, change)):
+        return dict(outcome="INVALID", code="ENERGY_NUMERIC_OVERFLOW")
+    passive = "PASS" if dissipated >= -PASSIVE_DISSIPATION_ROUNDOFF * max(1.0, magnitude) else "REJECTED"
+    declared = None
+    if declared_contact_dissipation_j is not None:
+        if not _finite(declared_contact_dissipation_j):
+            return dict(outcome="INVALID", code="INVALID_ENERGY_EVIDENCE")
+        gap = abs(declared_contact_dissipation_j - dissipated)
+        declared = dict(outcome="PASS" if gap <= 1e-6 * max(1.0, magnitude) else "REJECTED",
+                        code="DECLARED_DISSIPATION_MISMATCH", declared_j=declared_contact_dissipation_j,
+                        recomputed_j=dissipated, difference_j=gap)
+    return dict(declared_dissipation=declared,
+        passive_contact=dict(outcome=passive, code="PASSIVE_CONTACT_ENERGY_CREATION",
+                             contact_work_j=work, contact_dissipation_j=dissipated,
+                             stored_energy_change_j=stored_change, summed_abs_contact_work_j=magnitude),
+        ledger=dict(outcome="NOT_EVALUABLE", code="NO_PREDECLARED_ENERGY_BUDGET",
+                    mechanical_energy_change_j=change, joint_work_discrete_j=joint_work_discrete_j,
+                    contact_work_j=work, numerical_dissipation_j=numerical,
+                    numerical_projection_work_j=numerical_projection_work_j, closure_residual_j=closure),
+        scope="Exported-sample quadrature; joint work declared; no tissue/footwear or biological claim")
+
+
 def evaluate_i2(sub) -> dict:
     problems = _schema_problems(sub)
     if problems:
@@ -186,6 +356,8 @@ def evaluate_i2(sub) -> dict:
                        "code": "NO_POSITIVE_DURATION_OBSERVATION"}
         findings["LINEAR_MOMENTUM_CLOSURE"] = dict(no_evidence)
         findings["CONTACT_ADMISSIBILITY"] = dict(no_evidence)
+        if "ANGULAR_MOMENTUM_CLOSURE" in sub["claims"]:
+            findings["ANGULAR_MOMENTUM_CLOSURE"] = dict(no_evidence)
         findings["BILATERAL_FORCE"] = {
             "outcome": "NOT_EVALUABLE", "code": "NO_ADMITTED_BILATERAL_CALIBRATION_REFERENCE"}
         findings["ANATOMICAL_PHASES"] = {
@@ -283,6 +455,11 @@ def evaluate_i2(sub) -> dict:
     }
     findings["BILATERAL_FORCE"] = {"outcome": "NOT_EVALUABLE", "code": "NO_ADMITTED_BILATERAL_CALIBRATION_REFERENCE"}
     findings["ANATOMICAL_PHASES"] = {"outcome": "NOT_EVALUABLE", "code": "MOTION_CAPTURE_REQUIRED"}
+    if "ANGULAR_MOMENTUM_CLOSURE" in sub["claims"]:
+        try:
+            findings["ANGULAR_MOMENTUM_CLOSURE"] = _angular_balance(sub)
+        except (OverflowError, ZeroDivisionError):
+            findings["ANGULAR_MOMENTUM_CLOSURE"] = {"outcome": "INVALID", "code": "ANGULAR_NUMERIC_OVERFLOW"}
     return {"status": "EVALUATED", "problems": [], "findings": findings,
             "claim_ceilings": ["NUMERICAL_VERIFICATION_ONLY", "SIMULATED_MEASUREMENT_ONLY",
                                "BIOLOGICAL_VALIDATION=NOT_ESTABLISHED", "REAL_PAIRED_FORCE_LPT_VALIDATION=NOT_ESTABLISHED"]}
