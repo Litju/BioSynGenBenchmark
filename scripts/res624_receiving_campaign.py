@@ -150,7 +150,7 @@ def cases(quick=False):
                    ("anthropometry_80kg_1p80m", HumanV2Spec(profile=HumanSubjectProfile(80, 1.80)), None, 2.0, {})]
 
 
-def run_case(name, spec, modifier, duration, kwargs, nominal):
+def run_case(name, spec, modifier, duration, kwargs, nominal, *, bind_static=False):
     """Simulate one case from a certified state; returns (frames, static, plant)."""
     if spec is None:
         plant = clone(HumanV2Spec(), nominal["qpos"])
@@ -165,7 +165,10 @@ def run_case(name, spec, modifier, duration, kwargs, nominal):
         mujoco.mj_setConst(plant.model, plant.data)
         plant.data.qpos[:], plant.data.qvel[:] = qpos, qvel
         mujoco.mj_forward(plant.model, plant.data)
-    static = qualify_static(plant, prove_capacity_refusal=bool(modifier and modifier[0] == "arm_capacity"))
+    static = qualify_static(plant, prove_capacity_refusal=bool(modifier and modifier[0] == "arm_capacity"),
+                            include_witness=bind_static)
+    if bind_static:
+        static["qpos"] = plant.data.qpos.tolist()
     cert = static["certificate"]
     if "actuator_force" not in cert:  # no admissible feed-forward exists: hold with the nominal one
         cert = dict(cert, actuator_force=nominal["actuator_force"])

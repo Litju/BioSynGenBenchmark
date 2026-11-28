@@ -2,7 +2,7 @@ import copy
 import unittest
 
 from scripts.replay_spatial_hold_observations import compare
-from scripts.res840_observation_contract import CASES
+from scripts.res840_observation_contract import CASES, STATIC_CERTIFIED
 
 
 class RegisteredObservationTests(unittest.TestCase):
@@ -10,8 +10,10 @@ class RegisteredObservationTests(unittest.TestCase):
         self.source = {"commit": "1" * 40, "tree": "2" * 40}
         cases = [dict(case=name, mechanics=outcome, source="PASS", clock="BOUNDED_CAPTURE_MAPPING",
                       force="INDEPENDENT_TRANSDUCER_REPLAY_PASS", derived_vertical="MODEL_INTERVAL_CONTAINS_REFERENCE",
-                      gaps={"force": 0, "lpt": 0}, plate_impulses_N_s=[1., 2.]) for name, outcome in CASES.items()]
-        self.reports = [dict(source=self.source.copy(), replayed_files=37, cases=copy.deepcopy(cases),
+                      static_equilibrium=STATIC_CERTIFIED, gaps={"force": 0, "lpt": 0},
+                      plate_impulses_N_s=[1., 2.]) for name, outcome in CASES.items()]
+        self.reports = [dict(source=self.source.copy(), replayed_files=37, inventory_sha256="1" * 64,
+                             cases=copy.deepcopy(cases),
                              platform=platform) for platform in ("Windows", "Linux")]
 
     def test_compares_exact_cases_across_orderings(self):
@@ -29,7 +31,8 @@ class RegisteredObservationTests(unittest.TestCase):
 
     def test_refuses_matching_wrong_dispositions(self):
         for key, value in (("mechanics", "RECEIVING_HOLD_QUALIFIED"),
-                           ("clock", "REFUSED"), ("plate_impulses_N_s", [1., float("nan")])):
+                           ("clock", "REFUSED"), ("static_equilibrium", "STATIC_NOT_CERTIFIED"),
+                           ("plate_impulses_N_s", [1., float("nan")])):
             with self.subTest(key=key):
                 reports = copy.deepcopy(self.reports)
                 for report in reports:

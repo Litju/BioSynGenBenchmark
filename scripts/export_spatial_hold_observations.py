@@ -117,7 +117,10 @@ def export_case(root, name, frames, static, plant, controls, source_revision):
                  "force_true_times_s": force_true, "lpt_true_times_s": lpt.true_times_s,
                  "force_clock": asdict(FORCE_CLOCK), "lpt_clock": asdict(CABLE.clock),
                  "routing": routing, "mechanics_outcome": outcome["outcome"],
-                 "mechanics_refusals": outcome["failures"], "controls": controls}
+                 "mechanics_refusals": outcome["failures"], "controls": controls,
+                 "static_witness": {"qpos": static["qpos"], **{
+                     key: static["certificate"][key] for key in ("contact_forces", "actuator_force", "equality_force")
+                 }}}
     payload = json.dumps(reference, sort_keys=True, allow_nan=False, separators=(",", ":")).encode()
     with (truth / "reference.json.gz").open("xb") as stream:
         stream.write(gzip.compress(payload, mtime=0))
@@ -142,7 +145,7 @@ def main():
     results = []
     for name, spec, modifier, duration, controls in cases():
         if name in CASES:
-            frames, static, plant = run_case(name, spec, modifier, duration, controls, nominal)
+            frames, static, plant = run_case(name, spec, modifier, duration, controls, nominal, bind_static=True)
             result = export_case(args.out, name, frames, static, plant, controls, revision)
             results.append(result)
             print(json.dumps(result), flush=True)

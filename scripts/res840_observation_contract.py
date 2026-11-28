@@ -9,6 +9,7 @@ from biosyngen_benchmark.paired_source import require
 HOLD = "RECEIVING_HOLD_QUALIFIED"
 RELEASE = "finger_release_at_1s"
 REFUSED = "NUMERICAL_NOT_QUALIFIED"
+STATIC_CERTIFIED = "STATIC_EQUILIBRIUM_CERTIFIED"
 CASES = {
     "nominal_0p3s_red_window": HOLD,
     "bar_push_40N_50ms": HOLD,
@@ -40,6 +41,7 @@ def require_observation_dispositions(cases):
     for row in cases:
         require(row["source"] == "PASS" and row["clock"] == "BOUNDED_CAPTURE_MAPPING"
                 and row["force"] == "INDEPENDENT_TRANSDUCER_REPLAY_PASS"
+                and row.get("static_equilibrium") == STATIC_CERTIFIED
                 and row["derived_vertical"] == "MODEL_INTERVAL_CONTAINS_REFERENCE"
                 and row["gaps"] == {"force": 0, "lpt": 0}, "SPATIAL_REGISTERED_OBSERVATION_MISMATCH")
         impulses = row["plate_impulses_N_s"]

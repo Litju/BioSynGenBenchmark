@@ -7,6 +7,7 @@ import platform
 import subprocess
 import sys
 
+from biosyngen_benchmark.lake import canonical, digest as digest_bytes, is_hex
 from biosyngen_benchmark.paired_source import digest
 from scripts.res840_observation_contract import checkout_source, require_observation_dispositions, require_revision
 
@@ -26,7 +27,8 @@ def run(root):
         raise ValueError("SPATIAL_FRESH_REPLAY_MISMATCH")
     source = json.loads((root / "a/run.json").read_text(encoding="utf-8"))["source"]
     seal(root / "summary.json", {"source": source, "platform": platform.system(),
-                                 "replayed_files": len(receipts[0][0]), "cases": receipts[0][1]})
+                                 "replayed_files": len(receipts[0][0]), "cases": receipts[0][1],
+                                 "inventory_sha256": digest_bytes(canonical(receipts[0][0]))})
 
 
 def compare(summaries, expected_source):
@@ -35,7 +37,8 @@ def compare(summaries, expected_source):
     a, b = summaries
     require_revision(expected_source)
     if a["source"] != expected_source or b["source"] != expected_source or any(
-            report["replayed_files"] != 37 for report in summaries):
+            report["replayed_files"] != 37 or not is_hex(report.get("inventory_sha256"), 64)
+            for report in summaries):
         raise ValueError("SPATIAL_PLATFORM_REPLAY_OR_PROVENANCE_MISMATCH")
     delta = {}
     require_observation_dispositions(a["cases"])

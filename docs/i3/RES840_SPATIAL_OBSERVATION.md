@@ -59,12 +59,16 @@ an independently routed and filtered force reference, and impulse consistency.
 It reconstructs rigid attachment positions, cable payout and retraction,
 encoder counts, seeded inclination, slack, the acquired zero and the declared
 vertical interval. It repeats the receiving checks from protected time-aligned
-contacts and body states. The fixture's static equilibrium remains a separate
-prerequisite. The release must show an initially qualified dynamic window and
-measured contact loss after the scheduled release.
+contacts and body states. The verifier rebuilds the fixed V2 world by its MJCF
+hash, binds the protected static pose to the first dynamic frame, and checks
+the stored force allocation for equilibrium, contact admissibility, support
+and actuator bounds. It uses the existing generalized-equilibrium residual
+envelope. The release requires this static prerequisite, a qualified initial
+dynamic window and measured contact loss after the scheduled release.
 
 Platform reports must carry the expected checkout commit and tree and all
-four registered dispositions. Cross-platform impulse differences remain
+four registered dispositions. Each report binds its exact replay inventory.
+Cross-platform impulse differences remain
 informational. The verifier tests each platform against the force replay and
 instrument interval specified for that platform's protected trajectory.
 Impact peak, RFD, physical transient bandwidth and completed Olympic movement

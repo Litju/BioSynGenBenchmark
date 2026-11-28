@@ -17,7 +17,7 @@ from biosyngen_benchmark.paired_source import (
 from biosyngen_benchmark.receiving_acceptance import evaluate_receiving
 from scripts.res840_cable_reference import cable_reference
 from scripts.res840_observation_contract import (
-    CASES, HOLD, RELEASE, require_cases, require_observation_dispositions, require_revision,
+    CASES, HOLD, RELEASE, STATIC_CERTIFIED, require_cases, require_observation_dispositions, require_revision,
 )
 
 
@@ -81,6 +81,8 @@ def verify_source(root, case_id):
 
 
 def qualify(root, case_id, expected_source=None):
+    from scripts.res840_static_reference import static_reference
+
     source, manifest, streams, mappings, gaps = verify_source(root, case_id)
     if expected_source is not None:
         require(all(manifest["world"][key] == value for key, value in expected_source.items()),
@@ -93,7 +95,8 @@ def qualify(root, case_id, expected_source=None):
     with gzip.open(reference_path, "rt", encoding="utf-8") as stream:
         reference = strict_json(stream.read())
     require(reference["source_manifest_sha256"] == digest(source / "manifest.json"), "SPATIAL_TRUTH_SOURCE_MISMATCH")
-    mechanics = mechanics_reference(case_id, reference)
+    static_verdict = static_reference(manifest, reference)
+    mechanics = mechanics_reference(case_id, reference, static_verdict)
     for kind, rows in streams.items():
         scale, offset, bound = mappings[kind]
         samples = reference[f"{kind}_true_times_s"]
@@ -108,19 +111,18 @@ def qualify(root, case_id, expected_source=None):
     return {"case": case_id, "source": "PASS", "clock": "BOUNDED_CAPTURE_MAPPING", "gaps": gaps,
             "derived_vertical": "SLACK_REFUSED" if slack else "MODEL_INTERVAL_CONTAINS_REFERENCE",
             "force": "INDEPENDENT_TRANSDUCER_REPLAY_PASS", "plate_impulses_N_s": impulses,
-            "mechanics": mechanics}
+            "mechanics": mechanics, "static_equilibrium": static_verdict}
 
 
-def mechanics_reference(case_id, reference):
+def mechanics_reference(case_id, reference, static_verdict):
     require(case_id in CASES, "SPATIAL_UNREGISTERED_CASE")
+    require(static_verdict == STATIC_CERTIFIED, "SPATIAL_STATIC_PREREQUISITE_REFUSED")
     frames = reference["frames"]
 
     def dynamic(window):
-        # Static equilibrium is qualified separately for this fixture. Recompute every dynamic clause.
-        result = evaluate_receiving(window, .001, "STATIC_PREREQUISITE_EXTERNAL")
+        result = evaluate_receiving(window, .001, static_verdict)
         require("failures" in result, "SPATIAL_MECHANICS_EVIDENCE_INVALID")
-        failures = [item for item in result["failures"] if item["outcome"] != "STATIC_NOT_CERTIFIED"]
-        return failures, result["evidence"]["first_events"]
+        return result["failures"], result["evidence"]["first_events"]
 
     failures, events = dynamic(frames)
     mechanics = failures[0]["outcome"] if failures else HOLD
