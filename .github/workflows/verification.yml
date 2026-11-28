@@ -183,6 +183,8 @@ jobs:
         run: python -m scripts.require_spatial_checks tests.test_res618_anthropometry tests.test_res618_feet tests.test_res618_inertial_oracle tests.test_res618_fullbody tests.test_res618_v2_interface tests.test_res624_grasp_diagnosis tests.test_res624_contact_eligibility tests.test_res624_isolated_grasp tests.test_res624_receiving tests.test_res624_acceptance tests.test_res624_anthropometry tests.test_res624_angular_reference tests.test_res624_grasp_identity tests.test_res624_relative_pose tests.test_res624_scope tests.test_res624_platform_negative tests.test_res624_ci_separation
       - name: RES-624 Gate B compiled collision-eligibility audit
         run: python -m scripts.res624_contact_audit --out runs/i3/res624/ci/gateB
+      - name: RES-840 spatial observation analytical controls
+        run: python -m unittest -v tests.test_res840_plates tests.test_res840_cable tests.test_res840_force_acquisition
       - name: RES-624 Gate C isolated contact-only two-hand grasp qualification
         run: python -m scripts.res624_isolated_grasp --out runs/i3/res624/ci/gateC
       - name: RES-624 Gate A grasp-contact diagnosis of the frozen RED (never writes RES-618 evidence)
