@@ -15,7 +15,10 @@ from biosyngen_benchmark.paired_source import (
     admitted_directory, contained_file, digest, read_rows, require, resolved_clock_fit,
     source_inventory, strict_json, validate_capture,
 )
-from scripts.res840_observation_contract import require_cases, require_observation_dispositions, require_revision
+from biosyngen_benchmark.receiving_acceptance import evaluate_receiving
+from scripts.res840_observation_contract import (
+    CASES, HOLD, RELEASE, require_cases, require_observation_dispositions, require_revision,
+)
 
 
 PROFILE = "BSMB-SPATIAL-HOLD-FORCE-LPT-1.0"
@@ -90,6 +93,7 @@ def qualify(root, case_id, expected_source=None):
     with gzip.open(reference_path, "rt", encoding="utf-8") as stream:
         reference = strict_json(stream.read())
     require(reference["source_manifest_sha256"] == digest(source / "manifest.json"), "SPATIAL_TRUTH_SOURCE_MISMATCH")
+    mechanics = mechanics_reference(case_id, reference)
     for kind, rows in streams.items():
         scale, offset, bound = mappings[kind]
         samples = reference[f"{kind}_true_times_s"]
@@ -132,7 +136,33 @@ def qualify(root, case_id, expected_source=None):
     return {"case": case_id, "source": "PASS", "clock": "BOUNDED_CAPTURE_MAPPING", "gaps": gaps,
             "derived_vertical": "SLACK_REFUSED" if slack else "MODEL_INTERVAL_CONTAINS_REFERENCE",
             "force": "INDEPENDENT_TRANSDUCER_REPLAY_PASS", "plate_impulses_N_s": impulses,
-            "mechanics": reference["mechanics_outcome"]}
+            "mechanics": mechanics}
+
+
+def mechanics_reference(case_id, reference):
+    require(case_id in CASES, "SPATIAL_UNREGISTERED_CASE")
+    frames = reference["frames"]
+
+    def dynamic(window):
+        # Static equilibrium is qualified separately for this fixture. Recompute every dynamic clause.
+        result = evaluate_receiving(window, .001, "STATIC_PREREQUISITE_EXTERNAL")
+        require("failures" in result, "SPATIAL_MECHANICS_EVIDENCE_INVALID")
+        failures = [item for item in result["failures"] if item["outcome"] != "STATIC_NOT_CERTIFIED"]
+        return failures, result["evidence"]["first_events"]
+
+    failures, events = dynamic(frames)
+    mechanics = failures[0]["outcome"] if failures else HOLD
+    require(mechanics == CASES[case_id] == reference["mechanics_outcome"], "SPATIAL_MECHANICS_OUTCOME_MISMATCH")
+    require(json.dumps(failures, sort_keys=True) == json.dumps(reference["mechanics_refusals"], sort_keys=True),
+            "SPATIAL_MECHANICS_FAILURE_EVIDENCE_MISMATCH")
+    if case_id == RELEASE:
+        release_s = 1.0
+        require(reference["controls"]["release_at_s"] == release_s, "SPATIAL_RELEASE_SCHEDULE_MISMATCH")
+        initial, _ = dynamic([frame for frame in frames if frame["t"] <= release_s])
+        require(not initial, "SPATIAL_RELEASE_INITIAL_HOLD_REFUSED")
+        require(any(event["code"] == "GRASP_SLIP" and event["reason"] == "CONTACT_LOST"
+                    and event["t_s"] > release_s for event in events), "SPATIAL_RELEASE_CONTACT_LOSS_MISSING")
+    return mechanics
 
 
 def force_reference(manifest, reference, rows):
