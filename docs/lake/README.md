@@ -7,3 +7,18 @@ A dataset ID and version identify an immutable membership record. Package identi
 Artifact paths are relative slash-separated paths. The local SOURCE profile uses the original SOURCE and DIAGNOSTICS trees for observations and source-visible capture evidence. Protected reference digests and protected catalogs belong in the evaluator zone. A source-backed publication must bind trusted producer evidence. Unkeyed digests verify integrity against a trusted expected digest. They provide no signature or proof of execution on their own.
 
 On the filesystem, the dataset record is the visibility boundary. Writers sync staged file contents before publishing via a same-volume hard link that refuses replacement. Consumers discover only dataset records, then resolve their referenced package and SOURCE objects. Interrupted writers may leave unreachable objects or staging evidence. There is no automatic deletion. Machine power-loss durability and access control require separate qualification.
+
+## Local commands
+
+Run from the BioSynGenBenchmark checkout. Initialize an empty or existing local lake directory:
+
+```powershell
+python -m scripts.biomechanics_lake --root E:/Data/Lake/Biomechanics init
+python -m scripts.biomechanics_lake --root E:/Data/Lake/Biomechanics reconcile
+```
+
+Use `publish-source` with a canonical dataset record and one `--case SOURCE_ROOT PACKAGE RECEIPT TRUSTED_RECEIPT_SHA` per acquisition. SOURCE_ROOT is a case view containing the original SOURCE and optional DIAGNOSTICS directories. Obtain the receipt SHA from the trusted producer execution authority. The filesystem layer verifies bytes and receipt bindings. Producer-specific admission and scientific checks belong to the producer and independent verifier.
+
+Use `list` to discover finalized datasets, `verify DATASET VERSION PACKAGE_SHA` to verify membership and bytes, and `extract DATASET VERSION PACKAGE_SHA NEW_DIRECTORY` to materialize the exact inventory. A result or evaluation record can be checked with `validate-record KIND FILE`. This checks the exchange shape. Consumer emission, result and evaluation storage, and scientific evaluation require separate integration.
+
+This implementation assumes ACL-controlled roots with no concurrent untrusted directory writers. Reparse-point checks catch static filesystem aliases. The active process account can still access any filesystem path allowed by its OS permissions. Provision and verify separate runtime access before exposing protected data.

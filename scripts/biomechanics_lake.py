@@ -1,0 +1,58 @@
+"""Command-line interface to the local biomechanics lake."""
+
+import argparse
+import json
+from pathlib import Path
+
+from biosyngen_benchmark.lake import Lake, SPEC, read_record
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", required=True, type=Path)
+    commands = parser.add_subparsers(dest="command", required=True)
+    for command in ("init", "list", "reconcile"):
+        commands.add_parser(command)
+    publish = commands.add_parser("publish-source")
+    publish.add_argument("dataset", type=Path)
+    publish.add_argument("--case", nargs=4, action="append", required=True,
+                         metavar=("SOURCE_ROOT", "PACKAGE", "RECEIPT", "TRUSTED_RECEIPT_SHA"))
+    for command in ("verify", "extract"):
+        sub = commands.add_parser(command)
+        sub.add_argument("dataset")
+        sub.add_argument("version")
+        sub.add_argument("package")
+        if command == "extract":
+            sub.add_argument("destination", type=Path)
+    validate = commands.add_parser("validate-record")
+    validate.add_argument("kind", choices=SPEC["records"])
+    validate.add_argument("record", type=Path)
+    args = parser.parse_args()
+    try:
+        if args.command == "validate-record":
+            result = read_record(args.record, args.kind)
+        else:
+            lake = Lake(args.root)
+            if args.command == "init":
+                result = {"schema_sha256": lake.initialize()}
+            elif args.command in ("list", "reconcile"):
+                result = lake.list_datasets()
+            elif args.command == "verify":
+                result = lake.get_package(args.dataset, args.version, args.package)
+            elif args.command == "extract":
+                result = lake.materialize_source(args.dataset, args.version, args.package, args.destination)
+            else:
+                dataset = read_record(args.dataset, "DatasetManifest")
+                submissions = [
+                    (root, read_record(package, "SourcePackageManifest"),
+                     read_record(receipt, "GenerationReceipt"), trusted)
+                    for root, package, receipt, trusted in args.case
+                ]
+                result = {"dataset_sha256": lake.publish_source(dataset, submissions)}
+    except (OSError, ValueError) as error:
+        parser.exit(1, f"{error}\n")
+    print(json.dumps(result, indent=2))
+
+
+if __name__ == "__main__":
+    main()
