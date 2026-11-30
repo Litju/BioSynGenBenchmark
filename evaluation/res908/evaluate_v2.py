@@ -242,6 +242,44 @@ class ConsumerAdapterV2(LakeConsumerResultAdapter):
                 "consumer_revision": consumption["effective_configuration"]["consumer_revision"],
                 "native_build": native["native_extension_sha256"], "isolation": isolation}
 
+    def force_statistics(self, case_key):
+        """Full-window FORCE statistics copied from force_observation.json.
+
+        Extraction fix (documented in the commit and the report): bundles since 17437d00-successor cohort carry each
+        observation under a ``payload`` object (operation, plate, value, window). The frozen v1 extraction read these
+        keys at the top level, found no full window, and silently reported NOT_EMITTED for values that were present.
+        This reads ``payload`` when present and falls back to the top-level layout. Also maps the bilateral totals
+        (OBSERVED_PEAK and OBSERVATION_DOMAIN_INTEGRAL on TOTAL). Values are copied; nothing is computed.
+        """
+        from .consumer_bundles import _full_window
+        b = self.bundle(case_key)
+        if not b.has("force_observation.json"):
+            return super().force_statistics(case_key)
+        fo = b.read("force_observation.json")
+        record = fo.get("full_record", fo)
+        n = self.sample_counts[case_key]
+        if record.get("sample_count") not in (None, n) or record.get("record_sample_count", n) != n:
+            raise RuntimeError(f"{case_key}: force_observation sample count differs from SOURCE")
+        out = {ch: {"mean": None, "peak": None, "integral": None} for ch in ("left", "right", "total")}
+        plate = {"LEFT": "left", "RIGHT": "right", "BOTH": "total", "TOTAL": "total"}
+        for r in record["results"]:
+            p = r.get("payload", r)
+            if not _full_window(p.get("window", r.get("window")), n):
+                continue
+            ch = plate.get(p.get("plate"))
+            if ch is None:
+                continue
+            op, value = p.get("operation"), p.get("value")
+            if op == "SAMPLE_MEAN" and ch != "total":
+                out[ch]["mean"] = value
+            elif op == "BILATERAL_OBSERVED_SUM" and ch == "total":
+                out[ch]["mean"] = value
+            elif op == "OBSERVED_PEAK":
+                out[ch]["peak"] = value
+            elif op == "OBSERVATION_DOMAIN_INTEGRAL":
+                out[ch]["integral"] = value
+        return out
+
     def clock_components(self, case_key):
         """Receipt components for the two LPT window ends (binary64, consumer upper bounds)."""
         b = self.bundle(case_key)

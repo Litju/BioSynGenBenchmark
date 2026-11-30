@@ -118,7 +118,10 @@ def run_case_b(case, adapter, lake_root, ref, manifest):
         rows["FORCE_STATS_B_PRE_RELEASE"] = {"status": "NOT_EMITTED", "reason": "consumer emits full-window statistics only",
                                              "window_samples": len(force_positions)}
 
-    rows["EVENT_BRACKET_B"] = E2.event_brackets_b(adapter.event_brackets(key))
+    if labels["EVENT_BRACKET_B"] != TN.COMPARABLE:
+        rows["EVENT_BRACKET_B"] = {"status": labels["EVENT_BRACKET_B"]}
+    else:
+        rows["EVENT_BRACKET_B"] = E2.event_brackets_b(adapter.event_brackets(key))
     return rows
 
 
@@ -140,8 +143,8 @@ def _git_head():
                           text=True).stdout.strip()
 
 
-def run(lake_root=E2.LAKE_ROOT_DEFAULT, bsg_root=REPO_ROOT, python=None, environ=None, expected_rules_sha256=None,
-        publish=False):
+def run(lake_root=E2.LAKE_ROOT_DEFAULT, bsg_root=REPO_ROOT, python="E:/Data/Projects/BioSynGenBenchmark/.venv/Scripts/python.exe",
+        environ=None, expected_rules_sha256=None, publish=False):
     """Execute Phase B after every gate. Writes protected outputs to PROTECTED_RUN only, the verdict summary to
     SUMMARY_PATH, and publishes to the lake only when publish=True."""
     import os
@@ -187,11 +190,13 @@ def run(lake_root=E2.LAKE_ROOT_DEFAULT, bsg_root=REPO_ROOT, python=None, environ
     PROTECTED_RUN.mkdir(exist_ok=True)
     outcomes_bytes = E.canonical_bytes(outcomes)
     (PROTECTED_RUN / "phase-b-outcomes-v2.json").write_bytes(outcomes_bytes)
+    publication = None
+    if publish:
+        publication = publish_all(spec, pins, outcomes, outcomes_bytes, file_sha, lake_root, bsg_root, python)
     summary = public_summary(spec, pins, outcomes)
+    summary["publication"] = publication
     SUMMARY_PATH.parent.mkdir(exist_ok=True)
     SUMMARY_PATH.write_bytes(E.canonical_bytes(summary))
-    if publish:
-        publish_all(spec, pins, outcomes, outcomes_bytes, file_sha, lake_root, bsg_root, python)
     return summary
 
 
