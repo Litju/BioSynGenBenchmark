@@ -42,6 +42,24 @@ def canonical_binary64_sha256(values):
     return hashlib.sha256(canonical_binary64_bytes(values)).hexdigest()
 
 
+def recomputed_stream_identity(sample_index, time_s, columns):
+    """Identity fields of one SOURCE stream, recomputed from SOURCE (frozen rule new_consumer_outputs item 5,
+    tolerance T_A_IDENTITY_RECORD): sample_index first/last/count, gap fields, and canonical binary64 SHA-256 of
+    time_s and of every channel column. Boolean channels (slack flags) are converted to 0.0 or 1.0 first.
+    columns: {name: values} for channel columns (excluding sample_index and time_s)."""
+    idx = [int(v) for v in sample_index]
+    if not idx:
+        raise ValueError("empty stream")
+    steps = [b - a for a, b in zip(idx, idx[1:])]
+    canon = {"time_s": canonical_binary64_sha256([float(v) for v in time_s])}
+    for name in sorted(columns):
+        canon[name] = canonical_binary64_sha256([float(v) for v in columns[name]])
+    return {"sample_index": {"first": idx[0], "last": idx[-1], "count": len(idx)},
+            "gaps": {"missing_count": sum(s - 1 for s in steps if s > 1),
+                     "monotonic_increasing": all(s > 0 for s in steps)},
+            "canonical_binary64_sha256": canon}
+
+
 def sample_identity_record(sample_index, time_s, columns):
     """Recomputed identity of one SOURCE stream: index first/last/count, gaps, binary64 column hashes.
 

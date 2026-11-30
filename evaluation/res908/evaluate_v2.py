@@ -280,6 +280,22 @@ class ConsumerAdapterV2(LakeConsumerResultAdapter):
                 out[ch]["integral"] = value
         return out
 
+    def identity_record(self, case_key):
+        """observation_identity.json as emitted (the consumer's identity record). NotEmitted when absent."""
+        b = self.bundle(case_key)
+        if not b.has("observation_identity.json"):
+            raise E.NotEmitted("no observation identity record in the bundle")
+        return b.read("observation_identity.json")
+
+    def guide_displacement(self, case_key):
+        """Guide attachment displacement d_i - d_0 as emitted (guide_attachment_displacement.json payload).
+        Returns {sample_index, displacement_m}. NotEmitted when the artifact is absent."""
+        b = self.bundle(case_key)
+        if not b.has("guide_attachment_displacement.json"):
+            raise E.NotEmitted("no guide attachment displacement artifact in the bundle")
+        payload = b.read("guide_attachment_displacement.json")["payload"]
+        return {"sample_index": payload["sample_index"], "displacement_m": payload["displacement_m"]}
+
     def clock_components(self, case_key):
         """Receipt components for the two LPT window ends (binary64, consumer upper bounds)."""
         b = self.bundle(case_key)
@@ -502,24 +518,106 @@ def run_observation_domain_v2(view, lake_root, adapter):
             "admission": admission, "cases": out}
 
 
+# Frozen identity rule (new_consumer_outputs item 5; tolerances T_A_IDENTITY_RECORD and T_A_SAMPLE): the consumer's
+# observation_identity.json stream record is compared with SOURCE recomputed fields. The FORCE and LPT sample rows
+# are the value-column subset of the same comparison (binary64 hashes of time and the sample values).
+IDENTITY_STREAMS = {"FORCE": "force", "LPT": "lpt", "ANGLE": "angle"}
+
+
+def _stream_checks(got, expected):
+    """Boolean checks of one consumer stream record against the recomputed SOURCE fields. No values are returned."""
+    canon_exp = expected["canonical_binary64_sha256"]
+    canon_got = got.get("canonical_binary64_sha256", {})
+    return {
+        "sample_index_first": got["sample_index"]["first"] == expected["sample_index"]["first"],
+        "sample_index_last": got["sample_index"]["last"] == expected["sample_index"]["last"],
+        "sample_index_count": got["sample_index"]["count"] == expected["sample_index"]["count"],
+        "gaps_missing_count": got["gaps"]["missing_count"] == expected["gaps"]["missing_count"],
+        "gaps_monotonic": got["gaps"]["monotonic_increasing"] == expected["gaps"]["monotonic_increasing"],
+        "column_set": set(canon_got) == set(canon_exp),
+        **{f"hash_{name}": canon_got.get(name) == digest for name, digest in canon_exp.items()},
+    }
+
+
+def identity_rows(case, adapter, streams):
+    """OBSERVATION_IDENTITY_A plus FORCE_SAMPLE_IDENTITY_A and LPT_SAMPLE_IDENTITY_A, from the consumer identity record."""
+    key = case["case_key"]
+    try:
+        record = adapter.identity_record(key)
+    except E.NotEmitted as exc:
+        return [_row("OBSERVATION_IDENTITY_A", "NOT_EMITTED", reason=str(exc)),
+                _row("FORCE_SAMPLE_IDENTITY_A", "NOT_EMITTED", reason=str(exc)),
+                _row("LPT_SAMPLE_IDENTITY_A", "NOT_EMITTED", reason=str(exc))]
+    got_by_stream = {s.get("stream"): s for s in record.get("streams", [])}
+    per_stream, verdicts = {}, {}
+    for stream, src_key in IDENTITY_STREAMS.items():
+        if src_key not in streams:
+            continue
+        cols = streams[src_key]
+        expected = V.recomputed_stream_identity(
+            cols["sample_index"], cols["time_s"],
+            {k: v for k, v in cols.items() if k not in ("sample_index", "time_s")})
+        if stream not in got_by_stream:
+            per_stream[stream] = {"record_present": False}
+            verdicts[stream] = False
+            continue
+        checks = _stream_checks(got_by_stream[stream], expected)
+        per_stream[stream] = {"record_present": True, "checks": checks}
+        verdicts[stream] = all(checks.values())
+
+    def status(ok):
+        return "PASS" if ok else "FAIL"
+
+    def stream_passes(stream, keys):
+        present = per_stream.get(stream, {}).get("record_present", False)
+        return present and all(per_stream[stream]["checks"].get(k, False) for k in keys)
+
+    force_ok = stream_passes("FORCE", ("sample_index_first", "sample_index_last", "sample_index_count",
+                                       "hash_time_s", "hash_force_left_N", "hash_force_right_N"))
+    lpt_ok = stream_passes("LPT", ("sample_index_first", "sample_index_last", "sample_index_count",
+                                   "hash_time_s", "hash_displacement_m"))
+    return [
+        _row("OBSERVATION_IDENTITY_A", status(all(verdicts.values()) and bool(verdicts)),
+             tolerance="T_A_IDENTITY_RECORD", streams=per_stream),
+        _row("FORCE_SAMPLE_IDENTITY_A", status(force_ok), tolerance="T_A_SAMPLE",
+             basis="FORCE stream identity record: sample indices, time_s and force_left_N/force_right_N binary64 hashes"),
+        _row("LPT_SAMPLE_IDENTITY_A", status(lpt_ok), tolerance="T_A_SAMPLE",
+             basis="LPT stream identity record: sample indices, time_s and displacement_m binary64 hashes"),
+    ]
+
+
+def guide_attachment_row(case, adapter, lpt):
+    """GUIDE_ATTACHMENT_DISPLACEMENT_A: |d_c - (d_src_i - d_src_0)| <= 4u(|d_src_i| + |d_src_0|), by sample index."""
+    try:
+        got = adapter.guide_displacement(case["case_key"])
+    except E.NotEmitted as exc:
+        return _row("GUIDE_ATTACHMENT_DISPLACEMENT_A", "NOT_EMITTED", reason=str(exc))
+    position = {s: k for k, s in enumerate(got["sample_index"])}
+    d, idx = lpt["displacement_m"], lpt["sample_index"]
+    ok = True
+    for i, s in enumerate(idx):
+        if s not in position:
+            ok = False
+            break
+        dc = F(float(got["displacement_m"][position[s]]))
+        if abs(dc - (F(d[i]) - F(d[0]))) > R.guide_attachment_tolerance(d[i], d[0]):
+            ok = False
+            break
+    return _row("GUIDE_ATTACHMENT_DISPLACEMENT_A", "PASS" if ok else "FAIL",
+                tolerance="T_A_GUIDE_ATTACHMENT", samples=len(idx))
+
+
 def case_a_rows(case, lake_root, adapter):
     key, kind = case["case_key"], case["kind"]
     streams = source_streams(lake_root, case)
     view = E.load_capture_device_view(lake_root, case["capture_evidence"])
     rows = [_clock_a_v2(case, adapter, view, expect_no_map=(kind == "PLANAR_CONSTRAINED_GUIDE_JITTER"),
                         lpt_times=streams["lpt"]["time_s"])]
-    ids = source_identity_rows(streams)
-    rows.append(_row("OBSERVATION_IDENTITY_A", "NOT_EMITTED", reason="no consumer identity record emitted",
-                     source_self_check={k: {"gap_count": v["gap_count"], "strictly_increasing": v["strictly_increasing"],
-                                            "sample_count": v["sample_count"]} for k, v in ids.items()},
-                     reference=ids))
+    rows.extend(identity_rows(case, adapter, streams))
     if "force" in streams:
-        rows.append(E._compare_force_samples(key, adapter, streams["force"]))
         rows.append(E._compare_force_stats(key, adapter, streams["force"]))
-    if "lpt" in streams:
-        rows.append(E._compare_lpt_samples(key, adapter, streams["lpt"]))
     if kind == "PLANAR_CONSTRAINED_GUIDE":
-        rows.append(E._guide_attachment(key, adapter, streams["lpt"]))
+        rows.append(guide_attachment_row(case, adapter, streams["lpt"]))
     if "angle" in streams:
         manifest = E.load_source_manifest(lake_root, case["source_manifest"])
         quantum, theta_w = E._cable_parameters(manifest)
