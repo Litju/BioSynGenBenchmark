@@ -1,0 +1,167 @@
+{
+ "cases": {
+  "guide_827b4359": [
+   {
+    "cls": "B",
+    "expected": "TRUE_RELATIVE_MAP_CONTAINED_IN_B_TOTAL",
+    "quantity": "CLOCK_CONTAINMENT_B",
+    "reason": "true relative map needs protected clock parameters",
+    "status": "BLOCKED_PROTECTED_REFERENCE"
+   },
+   {
+    "cls": "B",
+    "expected": "NOT_EMITTED_OR_CONTAINED_IN_BRACKET",
+    "quantity": "EVENT_BRACKET_B",
+    "reason": "no event brackets emitted by the consumer bundle",
+    "status": "NOT_EMITTED"
+   }
+  ],
+  "jitter_9f0b6d0a": [
+   {
+    "cls": "B",
+    "expected": "NOT_APPLICABLE_REFUSED",
+    "quantity": "CLOCK_CONTAINMENT_B",
+    "reason": "consumer refused the clock; no coupled map emitted",
+    "status": "NOT_APPLICABLE"
+   },
+   {
+    "cls": "B",
+    "expected": "NOT_EMITTED",
+    "quantity": "EVENT_BRACKET_B",
+    "reason": "no event brackets emitted by the consumer bundle",
+    "status": "NOT_EMITTED"
+   }
+  ],
+  "release_02b17a33": [
+   {
+    "cls": "B",
+    "expected": "TRUE_RELATIVE_MAP_CONTAINED_IN_B_TOTAL",
+    "quantity": "CLOCK_CONTAINMENT_B",
+    "reason": "true relative map needs protected clock parameters",
+    "status": "BLOCKED_PROTECTED_REFERENCE"
+   },
+   {
+    "cls": "B",
+    "expected": "CONTAINED_ALL_SAMPLES",
+    "quantity": "CABLE_CONTAINMENT_B",
+    "reason": "protected attachment height and solver frames needed",
+    "status": "BLOCKED_PROTECTED_REFERENCE"
+   },
+   {
+    "cls": "B",
+    "expected": "WITHIN_STATISTICAL_TOLERANCE",
+    "quantity": "FORCE_STATS_B_MODEL",
+    "reason": "model values need protected true sample times",
+    "status": "BLOCKED_PROTECTED_REFERENCE"
+   }
+  ],
+  "slack_bce24d2c": [
+   {
+    "cls": "B",
+    "expected": "TRUE_RELATIVE_MAP_CONTAINED_IN_B_TOTAL",
+    "quantity": "CLOCK_CONTAINMENT_B",
+    "reason": "no clock receipt to contain (no clock receipt or timing refusal emitted for this case)",
+    "status": "NOT_EMITTED"
+   }
+  ],
+  "spatial_19759f46": [
+   {
+    "cls": "B",
+    "expected": "TRUE_RELATIVE_MAP_CONTAINED_IN_B_TOTAL",
+    "quantity": "CLOCK_CONTAINMENT_B",
+    "reason": "true relative map needs protected clock parameters",
+    "status": "BLOCKED_PROTECTED_REFERENCE"
+   },
+   {
+    "cls": "B",
+    "expected": "CONTAINED_ALL_SAMPLES",
+    "quantity": "CABLE_CONTAINMENT_B",
+    "reason": "protected attachment height and solver frames needed",
+    "status": "BLOCKED_PROTECTED_REFERENCE"
+   },
+   {
+    "cls": "B",
+    "expected": "WITHIN_STATISTICAL_TOLERANCE",
+    "quantity": "FORCE_STATS_B_MODEL",
+    "reason": "model values need protected true sample times",
+    "status": "BLOCKED_PROTECTED_REFERENCE"
+   }
+  ],
+  "spatial_bff17ec3": [
+   {
+    "cls": "B",
+    "expected": "TRUE_RELATIVE_MAP_CONTAINED_IN_B_TOTAL",
+    "quantity": "CLOCK_CONTAINMENT_B",
+    "reason": "true relative map needs protected clock parameters",
+    "status": "BLOCKED_PROTECTED_REFERENCE"
+   },
+   {
+    "cls": "B",
+    "expected": "CONTAINED_ALL_SAMPLES",
+    "quantity": "CABLE_CONTAINMENT_B",
+    "reason": "protected attachment height and solver frames needed",
+    "status": "BLOCKED_PROTECTED_REFERENCE"
+   },
+   {
+    "cls": "B",
+    "expected": "WITHIN_STATISTICAL_TOLERANCE",
+    "quantity": "FORCE_STATS_B_MODEL",
+    "reason": "model values need protected true sample times",
+    "status": "BLOCKED_PROTECTED_REFERENCE"
+   }
+  ],
+  "spatial_ea5349b7": [
+   {
+    "cls": "B",
+    "expected": "TRUE_RELATIVE_MAP_CONTAINED_IN_B_TOTAL",
+    "quantity": "CLOCK_CONTAINMENT_B",
+    "reason": "true relative map needs protected clock parameters",
+    "status": "BLOCKED_PROTECTED_REFERENCE"
+   },
+   {
+    "cls": "B",
+    "expected": "CONTAINED_ALL_SAMPLES",
+    "quantity": "CABLE_CONTAINMENT_B",
+    "reason": "protected attachment height and solver frames needed",
+    "status": "BLOCKED_PROTECTED_REFERENCE"
+   },
+   {
+    "cls": "B",
+    "expected": "WITHIN_STATISTICAL_TOLERANCE",
+    "quantity": "FORCE_STATS_B_MODEL",
+    "reason": "model values need protected true sample times",
+    "status": "BLOCKED_PROTECTED_REFERENCE"
+   }
+  ],
+  "taut_bd2bd8c0": [
+   {
+    "cls": "B",
+    "expected": "TRUE_RELATIVE_MAP_CONTAINED_IN_B_TOTAL",
+    "quantity": "CLOCK_CONTAINMENT_B",
+    "reason": "no clock receipt to contain (no clock receipt or timing refusal emitted for this case)",
+    "status": "NOT_EMITTED"
+   },
+   {
+    "cls": "B",
+    "expected": "CONTAINED_ALL_SAMPLES",
+    "quantity": "CABLE_CONTAINMENT_B",
+    "reason": "protected attachment height and solver frames needed",
+    "status": "BLOCKED_PROTECTED_REFERENCE"
+   }
+  ]
+ },
+ "gate": {
+  "flag_RES908_PROTECTED_PHASE": "1",
+  "reason": "guide_827b4359: no protected reference registered in the lake protected store (0 registered objects); reference steward registration is required",
+  "spec_sha256": "e347044aa6313377339506e3c78b087a173d9645e569e6776a45b299512b21ea",
+  "state": "GATE_PASSED_REFERENCES_UNAVAILABLE"
+ },
+ "phase": "B_PROTECTED_CONFORMANCE",
+ "protected_values_read": 0,
+ "spec_sha256": "e347044aa6313377339506e3c78b087a173d9645e569e6776a45b299512b21ea",
+ "unlock_requirements": [
+  "reference steward registers each case's protected reference object in the lake protected store",
+  "protected key names confirmed from producer code: frames[].t and frames[].bar_frame (spec: resolve_at_protected_phase_from_code)",
+  "spatial force filter model and event brackets confirmed (PREP_REPORT open items)"
+ ]
+}

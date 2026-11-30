@@ -448,14 +448,26 @@ def run_observation_domain(spec, lake_root, adapter):
     return {"phase": "A_OBSERVATION_DOMAIN", "spec_sha256": spec["spec_sha256"], "binding": binding, "cases": out}
 
 
-def load_protected_reference(case_key, truth_root):
-    """Read protected TRUTH for one case. Not implemented in the preparation phase.
+PROTECTED_ROOT = "E:/Data/Lake/Biomechanics/protected"
 
-    Artifact names and keys follow the producer writers (see spec protected_inputs). Notably the planar
-    reference.json and spatial reference.json.gz; the device-edge reference (reference_edge_times_s) lives in
-    the capture authority and is used only here, in B, for the true map check.
+
+class ProtectedReferenceUnavailable(RuntimeError):
+    """No protected reference is registered for the case in the lake evaluator zone."""
+
+
+def load_protected_reference(case_key, truth_root=None):
+    """Read protected TRUTH for one case from the lake protected store only.
+
+    The reference steward registers exact reference objects in protected/objects/sha256 (see
+    docs/lake/README.md). Until a case's reference is registered this raises ProtectedReferenceUnavailable,
+    and no producer run directory is read as a substitute. Key names for the eventual loader follow the
+    producer writers (spec protected_inputs): planar reference.json, spatial reference.json.gz.
     """
-    raise NotImplementedError("protected reference loading is not implemented in the preparation phase")
+    objects = Path(PROTECTED_ROOT) / "objects/sha256"
+    registered = sum(1 for item in objects.rglob("*") if item.is_file()) if objects.exists() else 0
+    raise ProtectedReferenceUnavailable(
+        f"{case_key}: no protected reference registered in the lake protected store "
+        f"({registered} registered objects); reference steward registration is required")
 
 
 def run_protected_conformance(spec, lake_root, truth_root, adapter, *, expected_sha256=None, environ=None):
