@@ -53,6 +53,15 @@ class ConsumerRevisionMixed(RuntimeError):
     """Final attempts do not share one integrated consumer head and native build."""
 
 
+class NotEmitted(NotImplementedError):
+    """The consumer bundle does not contain the quantity (an absent output, not a missing evaluator)."""
+
+
+def _absent(exc):
+    """Status for an adapter call that raised: NOT_EMITTED for a bundle without the quantity."""
+    return "NOT_EMITTED" if isinstance(exc, NotEmitted) else "NOT_IMPLEMENTED"
+
+
 def canonical_bytes(obj):
     return (json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
             + "\n").encode("ascii")
@@ -214,8 +223,8 @@ def _row(name, status, **extra):
 def _compare_force_samples(case_key, adapter, source):
     try:
         got = adapter.force_samples(case_key)
-    except NotImplementedError:
-        return _row("FORCE_SAMPLE_IDENTITY_A", "NOT_IMPLEMENTED")
+    except NotImplementedError as exc:
+        return _row("FORCE_SAMPLE_IDENTITY_A", _absent(exc))
     ok = all(len(got[k]) == len(source[k]) and all(float(a) == b for a, b in zip(got[k], source[k]))
              for k in ("force_left_N", "force_right_N"))
     return _row("FORCE_SAMPLE_IDENTITY_A", "PASS" if ok else "FAIL", tolerance="0 exact")
@@ -224,8 +233,8 @@ def _compare_force_samples(case_key, adapter, source):
 def _compare_lpt_samples(case_key, adapter, source):
     try:
         got = adapter.lpt_samples(case_key)
-    except NotImplementedError:
-        return _row("LPT_SAMPLE_IDENTITY_A", "NOT_IMPLEMENTED")
+    except NotImplementedError as exc:
+        return _row("LPT_SAMPLE_IDENTITY_A", _absent(exc))
     ok = len(got["displacement_m"]) == len(source["displacement_m"]) and all(
         float(a) == b for a, b in zip(got["displacement_m"], source["displacement_m"]))
     return _row("LPT_SAMPLE_IDENTITY_A", "PASS" if ok else "FAIL", tolerance="0 exact")
@@ -236,15 +245,23 @@ def _compare_force_stats(case_key, adapter, source):
     reference = R.force_statistics(source["time_s"], source["force_left_N"], source["force_right_N"], window)
     try:
         got = adapter.force_statistics(case_key)
-    except NotImplementedError:
-        return _row("FORCE_STATS_A", "NOT_IMPLEMENTED")
-    detail, failed = {}, False
+    except NotImplementedError as exc:
+        return _row("FORCE_STATS_A", _absent(exc))
+    detail, failed, absent = {}, False, False
     for channel, metrics in reference.items():
         for metric, tol_key in (("mean", "tol_mean"), ("peak", "tol_peak"), ("integral", "tol_integral")):
-            ok, diff = R.within(got[channel][metric], metrics[metric], metrics[tol_key])
+            name = f"{channel}.{metric}"
+            value = got.get(channel, {}).get(metric)
+            if value is None:
+                absent = True
+                detail[name] = dict(status="NOT_EMITTED", reference=float(metrics[metric]))
+                continue
+            ok, diff = R.within(value, metrics[metric], metrics[tol_key])
             failed |= not ok
-            detail[f"{channel}.{metric}"] = dict(abs_diff=float(diff), tolerance=float(metrics[tol_key]), ok=ok)
-    return _row("FORCE_STATS_A", "FAIL" if failed else "PASS", detail=detail)
+            detail[name] = dict(consumer=float(value), reference=float(metrics[metric]), abs_diff=float(diff),
+                                tolerance=float(metrics[tol_key]), ok=ok)
+    status = "FAIL" if failed else ("NOT_EMITTED" if absent else "PASS")
+    return _row("FORCE_STATS_A", status, detail=detail)
 
 
 def _compare_clock(case_key, adapter, view, expect_no_map):
@@ -256,8 +273,8 @@ def _compare_clock(case_key, adapter, view, expect_no_map):
     """
     try:
         got = adapter.clock_identification(case_key)
-    except NotImplementedError:
-        return _row("CLOCK_IDENT_A", "NOT_IMPLEMENTED")
+    except NotImplementedError as exc:
+        return _row("CLOCK_IDENT_A", _absent(exc))
     if view.get("contract_id") != CAPTURE_CONTRACT or view.get("mechanism") != CAPTURE_MECHANISM:
         return _row("CLOCK_IDENT_A", "FAIL", reason="capture contract or mechanism mismatch")
     if list(view["fit_edge_indices"]) != list(R.FIT_EDGES) or list(view["held_out_edge_indices"]) != list(R.HELD_OUT_EDGES):
@@ -274,12 +291,22 @@ def _compare_clock(case_key, adapter, view, expect_no_map):
     if got.get("status") != "ADMITTED":
         return _row("CLOCK_IDENT_A", "FAIL", independent="ADMITTED", consumer=got.get("status"))
     # Exact: polygon vertices and beta interval.
-    consumer_vertices = {(R.parse_rational(a), R.parse_rational(b)) for a, b in got["polygon_vertices"]}
+    # The consumer stores each vertex as (beta, alpha): bounded_affine_clock.py unpacks `for beta, alpha in polygon`.
+    consumer_vertices = {(R.parse_rational(b), R.parse_rational(a)) for a, b in got["polygon_vertices"]}
     own_vertices = set(ident["vertices"])
     own_betas = [b for _, b in ident["vertices"]]
-    consumer_beta = tuple(R.parse_rational(v) for v in got["beta_interval"])
     polygon_exact = consumer_vertices == own_vertices
-    beta_exact = consumer_beta == (min(own_betas), max(own_betas))
+    beta_raw = got["beta_interval"]
+    if all(isinstance(v, str) for v in beta_raw):
+        beta_form = "rational_num_den"
+        beta_exact = tuple(R.parse_rational(v) for v in beta_raw) == (min(own_betas), max(own_betas))
+        beta_outward_sound = beta_exact
+    else:
+        # Binary64 bundle field: exact only if each stored value is the correctly rounded binary64 of the
+        # exact independent bound (zero tolerance). Representation deviation from the num/den text of the spec.
+        beta_form = "binary64_correctly_rounded"
+        beta_exact = tuple(float(v) for v in beta_raw) == (float(min(own_betas)), float(max(own_betas)))
+        beta_outward_sound = float(beta_raw[0]) <= float(min(own_betas)) and float(beta_raw[1]) >= float(max(own_betas))
     # binary64 field: B_total, slack 16u on the envelope comparison only.
     slack = 16 * R.U * max(F(1), max(abs(F(v)) for v in lpt_x + force_y))
     envelope = max(R.clock_envelope(ident, F(x)) for x in (min(lpt_x), max(lpt_x)))
@@ -287,7 +314,11 @@ def _compare_clock(case_key, adapter, view, expect_no_map):
     envelope_ok = b_total + slack >= envelope
     ok = polygon_exact and beta_exact and envelope_ok
     return _row("CLOCK_IDENT_A", "PASS" if ok else "FAIL", independent="ADMITTED",
-                polygon_exact=polygon_exact, beta_interval_exact=beta_exact, envelope_ok=envelope_ok)
+                polygon_exact=polygon_exact, beta_interval_exact=beta_exact, beta_form=beta_form,
+                beta_interval_contains_exact=beta_outward_sound,
+                envelope_ok=envelope_ok, B_total_s=float(b_total), envelope_s=float(envelope),
+                slack_s=float(slack), margin_s=float(b_total + slack - envelope),
+                tolerance="polygon/beta exact; B_total + 16u*max(1,|x|,|y|) >= max envelope over LPT edges")
 
 
 def _cable_rows(case_key, adapter, manifest, angle, whole_record_refusal):
@@ -296,8 +327,8 @@ def _cable_rows(case_key, adapter, manifest, angle, whole_record_refusal):
     if whole_record_refusal:
         try:
             result = adapter.cable_intervals(case_key)
-        except NotImplementedError:
-            return [_row("CABLE_PROJECTION_WHOLE_RECORD", "NOT_IMPLEMENTED")]
+        except NotImplementedError as exc:
+            return [_row("CABLE_PROJECTION_WHOLE_RECORD", _absent(exc))]
         if isinstance(result, dict) and "refusal" in result:
             ok = result["refusal"] == REFUSAL_SLACK and slack_count > 0
             return [_row("CABLE_PROJECTION_WHOLE_RECORD", "CORRECT_REFUSAL" if ok else "FAIL",
@@ -312,33 +343,59 @@ def _cable_rows(case_key, adapter, manifest, angle, whole_record_refusal):
     try:
         nominal = adapter.cable_nominal(case_key)
         intervals = adapter.cable_intervals(case_key)
-    except NotImplementedError:
-        return [_row("CABLE_DZ_NOMINAL_A", "NOT_IMPLEMENTED"), _row("CABLE_INTERVAL_SOUND_A", "NOT_IMPLEMENTED")]
+    except NotImplementedError as exc:
+        return [_row("CABLE_DZ_NOMINAL_A", _absent(exc)), _row("CABLE_INTERVAL_SOUND_A", _absent(exc))]
     refused = [r for r in (nominal, intervals) if isinstance(r, dict) and "refusal" in r]
     if refused:
         code = refused[0]["refusal"]
         status = classify_projection(code, slack_count)
         return [_row("CABLE_DZ_NOMINAL_A", status, code=code, slack_count=slack_count),
                 _row("CABLE_INTERVAL_SOUND_A", status, code=code, slack_count=slack_count)]
+    if len(nominal) != len(readings) or len(intervals) != len(readings):
+        return [_row("CABLE_DZ_NOMINAL_A", "FAIL", reason="sample count differs from SOURCE",
+                     n_source=len(readings), n_consumer=len(nominal)),
+                _row("CABLE_INTERVAL_SOUND_A", "FAIL", reason="sample count differs from SOURCE",
+                     n_source=len(readings), n_consumer=len(intervals))]
     nominal_ok, interval_ok = True, True
+    max_nominal_diff, worst_nominal_excess = F(0), F(-1)
+    contained, widths, worst_violation = 0, [], F(0)
     for i in range(len(readings)):
         ref = R.cable_nominal_displacement(readings[i], thetas[i], readings[0], thetas[0])
-        tol = R.cable_nominal_tolerance(readings[i], readings[0], ref)
-        nominal_ok &= R.within(nominal[i], ref, tol)[0]
         ref_lo, ref_hi = R.cable_displacement_interval(readings[i], thetas[i], readings[0], thetas[0],
                                                        quantum, theta_err)
+        if i == 0:
+            # Zero sample: dz_0 = L_0 cos(theta_0) - L_0 cos(theta_0) is identically 0, so the exact model
+            # interval is {0}. The independent per-sample enclosure treats the two terms as unrelated and
+            # would wrongly report [-w, w]; that was an evaluator reference defect (see results notes).
+            ref, ref_lo, ref_hi = F(0), F(0), F(0)
+        tol = R.cable_nominal_tolerance(readings[i], readings[0], ref)
+        diff = abs(F(nominal[i]) - ref)
+        max_nominal_diff = max(max_nominal_diff, diff)
+        worst_nominal_excess = max(worst_nominal_excess, diff - tol)
+        nominal_ok &= R.within(nominal[i], ref, tol)[0]
         tol_i = R.cable_interval_tolerance(readings[i], readings[0], ref_lo, ref_hi)
         lo, hi = intervals[i]
-        interval_ok &= float(lo) <= ref_lo + tol_i and float(hi) >= ref_hi - tol_i
-    return [_row("CABLE_DZ_NOMINAL_A", "PASS" if nominal_ok else "FAIL", n=len(readings)),
-            _row("CABLE_INTERVAL_SOUND_A", "PASS" if interval_ok else "FAIL", n=len(readings))]
+        ok_i = float(lo) <= ref_lo + tol_i and float(hi) >= ref_hi - tol_i
+        interval_ok &= ok_i
+        contained += ok_i
+        widths.append(float(hi) - float(lo))
+        worst_violation = max(worst_violation, float(lo) - (ref_lo + tol_i), (ref_hi - tol_i) - float(hi))
+    widths.sort()
+    n = len(readings)
+    return [_row("CABLE_DZ_NOMINAL_A", "PASS" if nominal_ok else "FAIL", n=n,
+                 max_abs_diff=float(max_nominal_diff), max_excess_over_tolerance=float(worst_nominal_excess),
+                 tolerance="4e-15*(L_i+L_0) + 4*u*|dz_ref| per sample"),
+            _row("CABLE_INTERVAL_SOUND_A", "PASS" if interval_ok else "FAIL", n=n,
+                 contained_fraction=contained / n, max_excess_outside_interval_m=float(worst_violation),
+                 width_min_median_max_m=[widths[0], widths[n // 2], widths[-1]],
+                 tolerance="lo_c <= lo_r + tol and hi_c >= hi_r - tol, tol = 4e-15*(L_i+L_0) + 4*u*max(|lo_r|,|hi_r|)")]
 
 
 def _guide_attachment(key, adapter, lpt):
     try:
         got = adapter.lpt_samples(key)["displacement_m"]
-    except NotImplementedError:
-        return _row("GUIDE_ATTACHMENT_DISPLACEMENT_A", "NOT_IMPLEMENTED")
+    except NotImplementedError as exc:
+        return _row("GUIDE_ATTACHMENT_DISPLACEMENT_A", _absent(exc))
     d = lpt["displacement_m"]
     ok = all(abs(float(got[i]) - (d[i] - d[0])) <= R.guide_attachment_tolerance(d[i], d[0]) for i in range(len(d)))
     return _row("GUIDE_ATTACHMENT_DISPLACEMENT_A", "PASS" if ok else "FAIL")
@@ -353,8 +410,8 @@ def run_observation_domain(spec, lake_root, adapter):
     try:
         records = adapter.final_attempt_records()
         binding = check_single_head(records, [c["package_id"] for c in spec["cases"]])
-    except NotImplementedError:
-        binding = {"status": "NOT_IMPLEMENTED"}
+    except NotImplementedError as exc:
+        binding = {"status": _absent(exc)}
     except ConsumerRevisionMixed as exc:
         return {"phase": "A_OBSERVATION_DOMAIN", "spec_sha256": spec["spec_sha256"],
                 "binding": {"status": "REFUSED_MIXED_CONSUMER_REVISION", "reason": str(exc)}, "cases": {}}
