@@ -6,7 +6,7 @@ This report records digests, paths, roles and byte counts only. No protected num
 read into output, logs or messages.
 
 Tool: `scripts/register_protected_reference.py`. Tests: `tests/lake/test_protected_reference.py`
-(12 synthetic tests, all pass; with `tests/test_biomechanics_lake.py`, 21 tests in total).
+(21 synthetic tests: 13 registry and 8 producer-chain; all pass. With `tests/test_biomechanics_lake.py`, 30 tests in total).
 
 ## Result: all eight packages registered and verified
 
@@ -26,6 +26,15 @@ All index paths are under `E:/Data/Lake/Biomechanics/protected/references/`. Eac
 re-hashes every catalog and object for all eight (all `VERIFIED_PROTECTED_REFERENCE`). Re-running
 `register` returns `EXISTS` for every object and index. The four RES-840 catalog digests are unchanged
 from the first registration, so the RES-840 chain still re-derives the same bytes.
+
+## Independent review minors (addressed without changing any catalog)
+
+- RES-840 verifier rows: `verification-a.json` and `verification-b.json` are now checked by content, not only by digest. The two must be equal, must equal the summary's `cases`, must hold one row for the case, and that row must be `source: PASS` with `mechanics` equal to the packaged disposition.
+- Producer-chain negative tests (synthetic, through the real `publish_source` path): wrong revision, wrong producer tree, package/replica manifest mismatch, replica inventory mismatch, missing TRUTH listing entry, verifier replay disagreement, and a non-PASS verifier row. Each asserts its specific refusal code.
+- `verify_protected_reference` now checks that the catalog `source_manifest_sha256` equals the package `SOURCE/manifest.json` artifact, and that the matching `source/objects` object exists with the declared bytes. A synthetic negative test covers a catalog bound to another manifest.
+- Real-data regression after these changes: all eight chains verify, `verify` returns `VERIFIED_PROTECTED_REFERENCE` for all eight, and re-registration returns `EXISTS` for every object and index. No catalog was rewritten.
+
+Open interop issue from the review, not changed here: the catalogs record `original_relative_path` as `TRUTH/<case>/<name>`, and the reviewer reports that the evaluator resolves the bare `<name>`, so it refuses the TRUTH listing. Catalogs are append-only, so the fix belongs on the consumer side or in a new catalog version, which needs owner approval.
 
 ## Producer revision authority (RES-524)
 
