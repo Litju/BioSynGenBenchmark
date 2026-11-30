@@ -10,8 +10,8 @@ Branch `claude/res908-evaluator-v2`, based on v1 head `d12f05f`. Prep only. Phas
 ## Spec v2
 
 - `spec-v2.json`, schema `RES908-EVALUATION-SPEC-2.0`.
-- `spec_sha256` = `282148643e130b63f7e6d1023aa3ea386eef17a7188b12d4eae1c47eafe5a9d0`
-- File digest (bound as `EvaluationReceipt.specification`): `bffa02cfc686de80dab419390332b9a02c74bc3767f57e58dfc400ebaab9ecb7`
+- `spec_sha256` = `d8c10beed01e02c8fdf2a84e2c210de6b590e99d49bad1606f99efae35d89e96`
+- File digest (bound as `EvaluationReceipt.specification`): `6b9c9098b8229daae951ff1b73720c4ded5b27540f6705577dd39bb24a58b5e6`
 - `spec-v2.sha256` commits the canonical hash. The loader refuses any mismatch.
 - v1 unchanged: file digest `b1456f47…`, `spec_sha256` `e347044a…`, `results/` and `references.py`/`evaluate.py` byte-identical.
 
@@ -86,3 +86,12 @@ The public SOURCE manifests of the planar packages contain producer drift and of
 ## Attribution
 
 The brief asked for an Opus co-author trailer and the session reminder asks for Haiku. Both are included.
+
+## Review fixes and final-cohort pinning (lead review)
+
+- `clock_a.polygon` no longer mentions a centroid. The envelope is B_fit about the endpoint nominal (`clock_a.B_fit`).
+- The v1 tolerance table is replaced by an explicit v2 table. `T_A_CLOCK_V2` now matches `clock_a.checks`: exact nominal and polygon, one-sided binary64 beta containment, one-sided B_fit and B_total upper bounds within 16u. The cable nominal tolerance is for the clamped estimator. The cable interval tolerance is for the approved model. The FORCE tolerances are the producer-noise statistics (no f = 0.2 factor, two-sided peak z, total 2*step and sqrt(2) sigma). The allowance is 0, and the spatial reference is MODEL_REFERENCE_NOISELESS_V1.
+- Producer revisions are per package from the steward catalog (9732c84 planar, 2553b36 spatial). The v1 producer revision is recorded as superseded.
+- The consumer pins are placeholders (`PENDING_PUBLICATION`) for attempts, revision, native build, image, projection id and projection policy. Admission refuses before any bundle is read while any placeholder remains.
+- `evaluation/res908/pin_cohort.py --publication-log LOG.jsonl` validates the publication log and writes the pins, the recomputed `spec_sha256` and `spec-v2.sha256`. It refuses, writing nothing, on a missing or extra package, a superseded attempt, a SOURCE digest mismatch, the old head, a non-commit revision, a mixed native build, or a placeholder. Re-running with the same log gives identical bytes. `--check` validates without writing. Tests run on temp copies only.
+- The committed spec is not pinned and not frozen.
