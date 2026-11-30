@@ -79,13 +79,13 @@ COMPARABILITY = {
     "SPATIAL_HOLD": {
         "CLOCK_CONTAINMENT_B": COMPARABLE,
         "CABLE_CONTAINMENT_B": COMPARABLE,
-        "FORCE_STATS_B_MODEL": MODEL_MISMATCH,
+        "FORCE_STATS_B_MODEL": COMPARABLE,
         "EVENT_BRACKET_B": NOT_APPLICABLE,
     },
     "SPATIAL_RELEASE": {
         "CLOCK_CONTAINMENT_B": COMPARABLE,
         "CABLE_CONTAINMENT_B": COMPARABLE,
-        "FORCE_STATS_B_MODEL": MODEL_MISMATCH,
+        "FORCE_STATS_B_MODEL": COMPARABLE,
         "EVENT_BRACKET_B": NOT_APPLICABLE,
         "RELEASE_WINDOW_B": COMPARABLE,
     },
@@ -210,6 +210,19 @@ def _planar(kind, files):
     return out
 
 
+def _latent_loads(frames, routing):
+    """Latent per-plate loads exactly as the producer forms them (export_spatial_hold_observations.py:46,49-52).
+
+    edges are the frame times; loads[i] = [-force_on_plate_world_n[side][2] for side in (left, right)] for routing[i],
+    where routing[i] is the route_contacts output for frame i (frames[:-1]).
+    """
+    if len(routing) != len(frames) - 1:
+        raise NormalizationRefused("routing must cover frames[:-1] (export_spatial_hold_observations.py:49)")
+    edges = [float(f["t"]) for f in frames]
+    loads = [[-float(r["force_on_plate_world_n"][side][2]) for side in ("left", "right")] for r in routing]
+    return {"edges_s": edges, "loads_n": loads}
+
+
 def _spatial(kind, files, source_manifest):
     ref = _decode_reference(files["truth-reference"])
     for key in ("source_manifest_sha256", "frames", "lpt_true_times_s", "force_true_times_s",
@@ -232,9 +245,10 @@ def _spatial(kind, files, source_manifest):
         "force_true_times_s": [float(t) for t in ref["force_true_times_s"]],
         "release_time_s": None if ref["controls"].get("release_at_s") is None else float(ref["controls"]["release_at_s"]),
         "event_reference": None,
-        "force_model": {"status": MODEL_MISMATCH,
-                        "reason": "reference holds latent loads (routing) and frames, not the noiseless filtered model"},
+        "force_model": {"status": COMPARABLE, "name": "MODEL_REFERENCE_NOISELESS_V1",
+                        "reason": "noiseless producer model is built in Phase B from the protected latent loads (model_reference.py)"},
         "cable_dz_true_m": _dz_series(lpt_times, grid, grid_z),
+        "latent": _latent_loads(frames, ref["routing"]),
     }
     if kind == "SPATIAL_RELEASE" and out["release_time_s"] is None:
         raise NormalizationRefused("release case without controls.release_at_s")

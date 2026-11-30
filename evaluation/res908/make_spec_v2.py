@@ -13,8 +13,10 @@ from pathlib import Path
 from . import evaluate as E
 from . import references_v2 as V
 from . import truth_normalizer as TN
+from . import model_reference as MR
 
 HERE = Path(__file__).resolve().parent
+REPO_ROOT = HERE.parents[1]
 V1_PATH = HERE / "spec-v1.json"
 V2_PATH = HERE / "spec-v2.json"
 V2_HASH_PATH = HERE / "spec-v2.sha256"
@@ -32,6 +34,25 @@ PINNED_ATTEMPTS = {
     "02b17a33": "plate2bar-73ce66cf8b20-17437d00-073a1e0b11b9",
 }
 CONSUMER_REVISION = "17437d0078a1b64e47f39c0cd757beeba9435180"
+PILOT_CONFIG = REPO_ROOT / "docs/i3/RES524_PILOT_CONFIG.json"
+PROTOCOL_EVIDENCE = {
+    "guide_827b4359": {"protocol": "guided_vertical", "trial_id": "trial-00000524-0000",
+                       "evidence": "docs/i3/RES524_PILOT_CONFIG.json cases[0] (seed 524, index 0)"},
+    "jitter_9f0b6d0a": {"protocol": "guided_vertical", "trial_id": "trial-00000524-0002",
+                        "evidence": "docs/i3/RES524_PILOT_CONFIG.json cases[2] (seed 524, index 2, jitter_sd_s 5e-6)"},
+    "taut_bd2bd8c0": {"protocol": "deadlift", "trial_id": "trial-00000524-0001",
+                      "evidence": "docs/i3/RES524_PILOT_CONFIG.json cases[1] (seed 524, index 1)"},
+    "slack_bce24d2c": {"protocol": "deadlift", "trial_id": "trial-00000525-0000",
+                       "evidence": "scripts/execute_res524_pilot.py:22-23 SLACK (seed 525, --protocol deadlift)"},
+    "spatial_ea5349b7": {"protocol": "SPATIAL_OBSERVATION_EXPORT", "trial_id": "case-ea5349b7",
+                 "evidence": "scripts/export_spatial_hold_observations.py (no paired protocol)"},
+    "spatial_bff17ec3": {"protocol": "SPATIAL_OBSERVATION_EXPORT", "trial_id": "case-bff17ec3",
+                 "evidence": "scripts/export_spatial_hold_observations.py (no paired protocol)"},
+    "spatial_19759f46": {"protocol": "SPATIAL_OBSERVATION_EXPORT", "trial_id": "case-19759f46",
+                 "evidence": "scripts/export_spatial_hold_observations.py (no paired protocol)"},
+    "release_02b17a33": {"protocol": "SPATIAL_OBSERVATION_EXPORT", "trial_id": "case-02b17a33",
+                 "evidence": "scripts/export_spatial_hold_observations.py (no paired protocol)"},
+}
 SUPERSESSION_DIR = Path(LAKE_ROOT) / "results/plate2bar/SUPERSESSION"
 
 
@@ -71,6 +92,11 @@ def build_spec_v2(v1):
             "expected_refusals": expected,
             "refusal_flags": flags,
             "release_window": case["kind"] == "SPATIAL_RELEASE",
+            "producer_protocol": PROTOCOL_EVIDENCE[case["case_key"]]["protocol"],
+            "protocol_evidence": {**PROTOCOL_EVIDENCE[case["case_key"]],
+                                  "pilot_config_sha256": hashlib.sha256(PILOT_CONFIG.read_bytes()).hexdigest()
+                                  if case["case_key"] in ("guide_827b4359", "jitter_9f0b6d0a", "taut_bd2bd8c0")
+                                  else None},
         })
     sup = [{"name": p.name, "sha256": hashlib.sha256(p.read_bytes()).hexdigest()}
            for p in sorted(SUPERSESSION_DIR.glob("*.json"))]
@@ -180,6 +206,19 @@ def build_spec_v2(v1):
                            "comparability_by_kind": TN.COMPARABILITY,
                            "rule": "Phase B compares only comparisons labelled COMPARABLE; every other label is reported, never computed"},
             "receipt_binding": "EvaluationReceipt.protected_reference = catalog_sha256",
+        },
+        "force_model_reference": {
+            "name": MR.NAME,
+            "applies_to": ["SPATIAL_HOLD", "SPATIAL_RELEASE"],
+            "producer_code_refs": MR.CODE_REFS,
+            "construction": "latent per-plate loads from routing (export_spatial_hold_observations.py:46,49-52) -> analog_bin_average -> causal Butterworth with lfilter_zi initial state -> np.interp at the protected TRUE force instants; noise_sd_n = 0; ADC not applied",
+            "discrepancy_allowance_N": 0,
+            "discrepancy_allowance_rule": "same model on both sides: the consumer is compared with the producer model it implements, so no model-discrepancy term is added",
+            "thresholds": "v2 statistical thresholds with sigma = SOURCE force.noise_sd_n (0.15 N), quantization step/2 per channel, total 2*step and sqrt(2)*sigma",
+            "same_sample_identity": "SOURCE force.csv sample_index; instants = force_true_times_s[sample_index]",
+            "informational": {"label": "INSTRUMENT_MODEL_DISCREPANCY_INFORMATIONAL", "verdict": "NONE_NOT_A_CHECK",
+                              "content": "model minus latent mean and integral per plate and total, reported only"},
+            "planar": "MODEL_DOMAIN_MISMATCH_NOT_COMPARED: the planar truth carries per-contact support forces (support_intervals.csv), but the planar instrument chain (DualPlate gains and offset, cross-talk, 250 Hz filter, per-plate routing, noise, ADC) is not reproducible from the truth alone without re-running the world; not encoded in this amendment",
         },
         "phase_gate": {
             "A": "run_observation_domain_v2: no protected reference read",

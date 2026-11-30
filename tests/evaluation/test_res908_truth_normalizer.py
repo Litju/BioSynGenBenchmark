@@ -99,7 +99,7 @@ class PlanarCableWriterRoundTrip(unittest.TestCase):
     def test_cable_reference_normalizes_with_zero_sample_identity(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            export_case(root, protocol="back_squat", seed=1, case_id="fixture")
+            export_case(root, protocol="deadlift", seed=1, case_id="fixture")  # bd2bd8c0 is a deadlift (RES524 pilot index 1)
             truth = root / "TRUTH" / "fixture"
             ref = json.loads((truth / "reference.json").read_bytes())
             names = [("checksums.sha256", "truth-checksums", "text/plain"),
@@ -137,7 +137,9 @@ class SpatialReferenceLayout(unittest.TestCase):
                      "force_true_times_s": [0.001 * k for k in range(40)], "lpt_true_times_s": lpt_times,
                      "force_clock": {"sample_period_s": 0.001, "offset_s": 0.0, "drift_ppm": 35.0, "jitter_sd_s": 0.0},
                      "lpt_clock": {"sample_period_s": 0.002, "offset_s": 0.0, "drift_ppm": -20.0, "jitter_sd_s": 0.0},
-                     "routing": [], "mechanics_outcome": "RECEIVING_HOLD_QUALIFIED", "mechanics_refusals": [],
+                     "routing": [{"force_on_plate_world_n": {"left": [0.0, 0.0, -10.0], "right": [0.0, 0.0, -20.0]}}
+                                 for _ in range(39)],
+                     "mechanics_outcome": "RECEIVING_HOLD_QUALIFIED", "mechanics_refusals": [],
                      "controls": {} if release is None else {"release_at_s": release},
                      "static_witness": {}}
         payload = json.dumps(reference, sort_keys=True, allow_nan=False, separators=(",", ":")).encode()
@@ -155,7 +157,10 @@ class SpatialReferenceLayout(unittest.TestCase):
         for k, value in enumerate(norm["cable_dz_true_m"]):
             self.assertAlmostEqual(value, 0.1 * 0.002 * k, places=12)
         self.assertEqual(norm["comparability"]["RELEASE_WINDOW_B"], TN.COMPARABLE)
-        self.assertEqual(norm["comparability"]["FORCE_STATS_B_MODEL"], TN.MODEL_MISMATCH)
+        self.assertEqual(norm["comparability"]["FORCE_STATS_B_MODEL"], TN.COMPARABLE)
+        self.assertEqual(norm["force_model"]["name"], "MODEL_REFERENCE_NOISELESS_V1")
+        self.assertEqual(len(norm["latent"]["loads_n"]), 39)
+        self.assertEqual(norm["latent"]["loads_n"][0], [10.0, 20.0])
 
     def test_anchor_offset_cancels_in_dz(self):
         files, manifest = self._build(anchor_z=-0.3)

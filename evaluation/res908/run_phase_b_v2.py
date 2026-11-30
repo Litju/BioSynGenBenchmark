@@ -18,6 +18,7 @@ from . import evaluate_v2 as E2
 from . import references as R
 from . import references_v2 as V
 from . import truth_normalizer as TN
+from . import model_reference as MR
 
 HERE = Path(__file__).resolve().parent
 RESULTS = HERE / "results-v2"
@@ -52,7 +53,19 @@ def run_case(case, adapter, lake_root, ref):
     if ref["force_model"]["status"] != TN.COMPARABLE:
         rows["FORCE_STATS_B_MODEL"] = {"status": ref["force_model"]["status"], "reason": ref["force_model"]["reason"]}
     else:
-        rows["FORCE_STATS_B_MODEL"] = {"status": "NOT_IMPLEMENTED_FOR_KIND"}
+        # MODEL_REFERENCE_NOISELESS_V1: producer instrument model, noise 0, no ADC, at protected true instants.
+        force = streams["force"]
+        idx = force["sample_index"]
+        instants = [ref["force_true_times_s"][s] for s in idx]
+        model = MR.noiseless_force_model(ref["latent"]["edges_s"], ref["latent"]["loads_n"], instants)
+        manifest = E.load_source_manifest(lake_root, case["source_manifest"])
+        sigma = float(manifest["force"]["noise_sd_n"])
+        stats = adapter.force_statistics(key)
+        block = E2.force_stats_b(stats, model, force["time_s"], {"left": sigma, "right": sigma}, FORCE_STEP_N)
+        rows["FORCE_STATS_B_MODEL"] = {"model": MR.NAME, "allowance_N": 0.0, "statistical": True, "result": block}
+        latent = MR.latent_piecewise(ref["latent"]["edges_s"], ref["latent"]["loads_n"], instants)
+        rows["INSTRUMENT_MODEL_DISCREPANCY_INFORMATIONAL"] = MR.informational_discrepancy(
+            model, latent, force["time_s"])
 
     if labels["CABLE_CONTAINMENT_B"] != TN.COMPARABLE:
         rows["CABLE_CONTAINMENT_B"] = {"status": labels["CABLE_CONTAINMENT_B"]}
