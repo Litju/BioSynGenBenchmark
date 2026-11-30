@@ -1,0 +1,26 @@
+{
+    "schema":  "RES908-EVALUATION-SUPERSESSION-1.0",
+    "issue":  "RES-908",
+    "append_only":  true,
+    "case_key":  "slack_bce24d2c",
+    "reason":  "Owner-authorized post-evaluation correction to SLACK_EVIDENCE_A. The producer diagnostic is checked against the producer code. The product refusal table and no-vertical-payload checks remain unchanged.",
+    "evaluator_commit":  "7fcd74dfc1bf5adf1cb56ec304ca775d22b8406c",
+    "protected_catalog_sha256":  "ab1db2b92d80810462247dbcc279d5dfc5c542b965327786158dbf34741013bc",
+    "original_bytes_retained":  true,
+    "evaluator_default":  "EXCLUDE_HISTORICAL",
+    "superseded":  {
+                       "execution_id":  "res908v2-slack_bce24d2c-2b88c2b6ccd9-r2-08d554869f0e",
+                       "receipt_sha256":  "8c11f8d64628924d03a849ede9df752f3baf1e807967d3fa784eb54519c008c5",
+                       "outcome_sha256":  "08d554869f0e02d965743fea6827311a249611d02a9dc66389ac3324690f51be",
+                       "specification_sha256":  "2b88c2b6ccd9f6a368a8fb17503a3596d15aec5be812bf2d82a5feda6c7a1941",
+                       "disposition":  "PROTECTED_CASE_FAIL"
+                   },
+    "current":  {
+                    "execution_id":  "res908-slack_bce24d2c-posteval-bd0738cb491f",
+                    "receipt_sha256":  "f5432c85a079ade478b4bfad2a8014c84d159f704fdd46a7f93f7994e294a1ae",
+                    "outcome_sha256":  "bd0738cb491f9b09381c9e36f4c8a66d9b9234f116d74079df370d266f705d07",
+                    "specification_sha256":  "9d5fc8b69e02301f6d56d8ccc5f65ee723f134d2de8e92c9b4e01ad24db454de",
+                    "disposition":  "PROTECTED_CASE_PASS"
+                },
+    "cohort_summary":  "Five PASS and three INCOMPLETE after the slack-only correction. Guide and jitter event brackets and controlled-release pre-release FORCE statistics remain un-emitted. Planar FORCE protected model comparisons remain outside the comparable domain. C0/C1 only."
+}
