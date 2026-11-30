@@ -15,7 +15,7 @@ import hashlib
 import json
 
 NORMALIZER_ID = "RES908-TRUTH-NORMALIZER"
-NORMALIZER_VERSION = "1.0"
+NORMALIZER_VERSION = "1.1"
 
 COMPARABLE = "COMPARABLE"
 MODEL_MISMATCH = "MODEL_DOMAIN_MISMATCH_NOT_COMPARED"
@@ -131,20 +131,48 @@ def _decode_reference(entry):
     return json.loads(raw.decode("utf-8"))
 
 
-def _check_checksums(files):
-    """Every checksums line that names a catalog file must match that file's digest."""
+def _check_checksums(files, case_id):
+    """Every catalog file must be TRUTH/<case_id>/<name> and its digest must match the producer's checksum listing.
+
+    The producer writes bare names in checksums.sha256 (paired_export.py:345-346; spatial script 127-128).
+    The catalog path is the explicit TRUTH/<case_id>/<name>. The basename is the only key matched.
+    """
     if "truth-checksums" not in files:
         raise NormalizationRefused("truth-checksums role missing")
     listed = parse_checksums(files["truth-checksums"]["bytes"])
-    by_name = {entry["name"]: entry for role, entry in files.items() if role != "truth-checksums"}
+    prefix = f"TRUTH/{case_id}/"
     checked = []
-    for name, entry in by_name.items():
-        if name not in listed:
-            raise NormalizationRefused(f"{name} not listed in truth checksums")
-        if listed[name] != entry["sha256"] or _sha(entry["bytes"]) != entry["sha256"]:
-            raise NormalizationRefused(f"{name} digest differs from truth checksums")
-        checked.append(name)
+    for role, entry in files.items():
+        path = entry["name"]
+        if not path.startswith(prefix) or "/" in path[len(prefix):]:
+            raise NormalizationRefused(f"{role}: catalog path {path} is not {prefix}<file>")
+        base = path[len(prefix):]
+        if role == "truth-checksums":
+            continue
+        if base not in listed:
+            raise NormalizationRefused(f"{base} not listed in truth checksums")
+        if listed[base] != entry["sha256"] or _sha(entry["bytes"]) != entry["sha256"]:
+            raise NormalizationRefused(f"{base} digest differs from truth checksums")
+        checked.append(base)
     return {"checked_files": sorted(checked), "listed": sorted(listed)}
+
+
+def acquired_zero_index(kind, manifest):
+    """Index of the acquired encoder zero declared in public SOURCE (spatial: lpt.zero.index; planar: operator_notes)."""
+    if kind in SPATIAL_KINDS:
+        return int(manifest["lpt"]["zero"]["index"])
+    return int(json.loads(manifest["operator_notes"])["observed_encoder_zero_sample_index"])
+
+
+def adc_declaration(kind, manifest):
+    """(adc_step_N, saturation_indices) declared in public SOURCE. FORCE channel FZ is used for planar."""
+    if kind in SPATIAL_KINDS:
+        f = manifest["force"]
+        return float(f["adc_step_n"]), [int(i) for i in f["saturation_indices"]]
+    notes = json.loads(manifest["operator_notes"])
+    fe = notes["force_front_end"]
+    step = float(fe["adc_range"][1]) / 2 ** (int(fe["adc_bits"]) - 1)
+    return step, [int(i) for i in notes["force_saturated_sample_indices"]]
 
 
 def _rate(drift_ppm):
@@ -181,8 +209,13 @@ def _point_z(origin, rotation, local, anchor_z):
     return float(origin[2]) + rz - float(anchor_z)
 
 
-def _planar(kind, files):
+def _planar(kind, files, source_manifest):
     ref = _decode_reference(files["truth-reference"])
+    # Binding to the public SOURCE manifest (paired_export.py:322-323 writes source_manifest_sha256).
+    if "source_manifest_sha256" not in ref:
+        raise NormalizationRefused("planar reference lacks source_manifest_sha256")
+    if source_manifest is None or _sha(source_manifest) != ref["source_manifest_sha256"]:
+        raise NormalizationRefused("SOURCE manifest digest differs from the planar reference binding")
     for key in ("clocks", "physics_times_s", "lpt_true_sample_times_s", "force_true_sample_times_s"):
         if key not in ref:
             raise NormalizationRefused(f"planar reference lacks {key} (paired_export.py:318-325)")
@@ -255,7 +288,7 @@ def _spatial(kind, files, source_manifest):
     return out
 
 
-def normalize_reference(kind, files, source_manifest=None):
+def normalize_reference(kind, files, source_manifest=None, *, case_id=None):
     """Normalize the verified truth-reference roles of one package.
 
     files: {role: {"name", "bytes", "sha256", "media_type"}} as returned by load_protected_reference.
@@ -267,8 +300,10 @@ def normalize_reference(kind, files, source_manifest=None):
     missing = [r for r in ROLES_BY_KIND[kind] if r not in files]
     if missing:
         raise NormalizationRefused(f"missing roles {missing}")
-    checks = _check_checksums(files)
-    body = _spatial(kind, files, source_manifest) if kind in SPATIAL_KINDS else _planar(kind, files)
+    if case_id is None:
+        raise NormalizationRefused("case_id is required: catalog paths must bind to the case")
+    checks = _check_checksums(files, case_id)
+    body = _spatial(kind, files, source_manifest) if kind in SPATIAL_KINDS else _planar(kind, files, source_manifest)
     return {"kind": "RES908NormalizedReference", "normalizer": {"id": NORMALIZER_ID, "version": NORMALIZER_VERSION},
             "package_kind": kind, "checksum_check": checks, "comparability": dict(COMPARABILITY[kind]),
             **body}

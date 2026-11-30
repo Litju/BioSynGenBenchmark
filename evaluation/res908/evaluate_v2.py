@@ -1,18 +1,16 @@
-"""RES-908 v2 evaluator: admission, observation-domain (A) rows, and protected (B) comparisons.
+"""RES-908 v2 evaluator: rules digest, cohort pins, admission, observation-domain (A) rows, protected custody and
+protected (B) comparisons helpers.
 
-v1 (evaluate.py, references.py) is not modified. Shared v1 helpers are reused only where the
-v2 rule is unchanged (force statistics tolerances, force sample/LPT identity, guide attachment).
+v1 (evaluate.py, references.py) is not modified. v1 helpers are reused only where the v2 rule is unchanged.
 
-Phase A reads only public SOURCE observations, public result bundles, and the public supersession
-index. Phase B is refused unless RES908_PROTECTED_PHASE=1, the v2 spec hash matches the committed
-hash file, and RES908_V2_FROZEN_BY_LEAD equals the spec hash. Phase B loads protected references ONLY
-through the ProtectedReferenceIndex -> ProtectedReferenceCatalog -> objects chain with hash checks.
+Rules and pins are separate. spec-v2.json holds only rules; its digest is spec_rules_sha256 (excludes the
+field itself). cohort-pins-v2.json holds the publication pins and is bound to spec_rules_sha256. Phase A and
+Phase B both materialize the spec view as rules + pins and run the same admission against the published bundles.
 """
 
-import csv
+import copy
 import gzip
 import hashlib
-import io
 import json
 import math
 import os
@@ -29,70 +27,113 @@ from .consumer_bundles import LakeConsumerResultAdapter
 HERE = Path(__file__).resolve().parent
 SPEC_V2_PATH = HERE / "spec-v2.json"
 HASH_V2_PATH = HERE / "spec-v2.sha256"
+PINS_PATH = HERE / "cohort-pins-v2.json"
+PINS_SHA_PATH = HERE / "cohort-pins-v2.sha256"
+PUBLICATION_LOG_PATH = HERE / "cohort-publication-log-v2.jsonl"
 PHASE_ENV = "RES908_PROTECTED_PHASE"
 FROZEN_ENV = "RES908_V2_FROZEN_BY_LEAD"
 SCHEMA_V2 = "RES908-EVALUATION-SPEC-2.0"
+PINS_KIND = "RES908CohortPins"
 NORMALIZED_REFERENCE_KIND = "RES908ProtectedReferenceV2"
-# Registered catalog roles (steward registration). Selection is by role name only.
 ROLE_TRUTH_REFERENCE = "truth-reference"
-ROLES_BY_KIND = {
-    "PLANAR_CONSTRAINED_GUIDE": ("truth-checksums", "truth-reference", "truth-support-intervals"),
-    "PLANAR_CONSTRAINED_GUIDE_JITTER": ("truth-checksums", "truth-reference", "truth-support-intervals"),
-    "PLANAR_CABLE_TAUT": ("truth-checksums", "truth-context-qualification", "truth-mechanics-submission",
-                          "truth-model-events", "truth-reference", "truth-support-intervals"),
-    "PLANAR_CABLE_SLACK": ("truth-checksums", "truth-context-qualification", "truth-mechanics-submission",
-                           "truth-model-events", "truth-reference", "truth-support-intervals"),
-    "SPATIAL_HOLD": ("truth-reference", "truth-checksums"),
-    "SPATIAL_RELEASE": ("truth-reference", "truth-checksums"),
-}
 LAKE_ROOT_DEFAULT = "E:/Data/Lake/Biomechanics"
+ISOLATION_KEYS = frozenset({"image_id", "docker_argv_sha256", "probe_summary_sha256", "probe_passed",
+                            "native_extension_sha256", "projection_id", "projection_policy"})
+PIN_FIELDS = ("consumer_revision", "native_build", "image_id", "projection_id", "projection_policy")
+PLACEHOLDER = "PENDING_PUBLICATION"
+# Product code for the slack projection refusal (the producer code is mapped by the correspondence table).
+PRODUCT_PROJECTION_CODES = frozenset({V.SLACK_CODE_CORRESPONDENCE["product_code"]})
 
-
-# Product codes for the projection geometry refusals (producer code mapped by the correspondence table).
-PRODUCT_PROJECTION_CODES = frozenset({V.SLACK_CODE_CORRESPONDENCE["product_code"], "LPT_CABLE_GEOMETRY_UNSUPPORTED"})
+# Verdict vocabulary. LIMITATION statuses are reported, never counted as PASS, and do not make a case incomplete.
+LIMITATION_STATUSES = frozenset({"NOT_APPLICABLE", "MODEL_DOMAIN_MISMATCH_NOT_COMPARED", "NOT_WRITTEN",
+                                 "INFORMATIONAL_NOT_CLAIMED"})
 
 
 class ProtectedReferenceRefused(RuntimeError):
-    """The protected custody chain failed: missing index, catalog, object, or hash mismatch."""
+    """The protected custody chain failed: missing index, catalog, object, a link, or a binding mismatch."""
 
 
 class ProtectedReferenceIncomplete(RuntimeError):
-    """A registered reference lacks a normalized field the protected comparison needs."""
+    """A registered reference lacks a field the comparison needs, or its layout is not normalized."""
 
 
 class AdmissionRefused(RuntimeError):
-    """A cohort attempt is superseded, unpinned, or inconsistent with the spec identity."""
+    """A cohort attempt is superseded, unpinned, or inconsistent with the published bundles."""
 
 
-# ------------------------------------------------------------- spec custody
+class PinsRefused(RuntimeError):
+    """cohort-pins-v2.json is absent, not bound to the frozen rules, or does not match its publication log."""
+
+
+# ------------------------------------------------------------------ rules and pins custody
+
+def rules_digest(obj):
+    """Canonical SHA-256 of the spec excluding spec_rules_sha256 itself. Pins are never part of the spec."""
+    return hashlib.sha256(E.canonical_bytes({k: v for k, v in obj.items() if k != "spec_rules_sha256"})).hexdigest()
+
 
 def load_spec_v2(path=SPEC_V2_PATH, hash_path=HASH_V2_PATH):
-    """Load the v2 spec, check its canonical hash against the in-file field and the committed hash file.
+    """Load the rules spec and check its digest against the field and the committed hash file.
 
-    Returns (spec, file_sha256). file_sha256 is the SHA-256 of the spec file bytes, which is the
-    value bound as EvaluationReceipt.specification (the lake hashes file bytes, not the canonical form).
+    Returns (spec, file_sha256). file_sha256 is the SHA-256 of the spec file bytes (EvaluationReceipt.specification).
     """
     data = Path(path).read_bytes()
     obj = json.loads(data.decode("utf-8"))
     if obj.get("schema") != SCHEMA_V2:
         raise E.SpecIntegrityError("not a RES908-EVALUATION-SPEC-2.0 document")
-    digest = E.spec_digest(obj)
-    if digest != obj.get("spec_sha256"):
-        raise E.SpecIntegrityError("spec_sha256 does not match canonical spec content")
+    digest = rules_digest(obj)
+    if digest != obj.get("spec_rules_sha256"):
+        raise E.SpecIntegrityError("spec_rules_sha256 does not match the canonical rules content")
     committed = Path(hash_path).read_text(encoding="ascii").split()[0]
     if committed != digest:
-        raise E.SpecIntegrityError("spec-v2.sha256 does not match the spec")
+        raise E.SpecIntegrityError("spec-v2.sha256 does not match the rules digest")
     return obj, hashlib.sha256(data).hexdigest()
 
 
-# ------------------------------------------------------- admission gate
+def load_pins(spec, pins_path=PINS_PATH, sha_path=PINS_SHA_PATH, log_path=PUBLICATION_LOG_PATH):
+    """Load and verify the cohort pins. Refuses unless the pins are bound to these frozen rules and the
+    committed publication log hashes to the value the pins record."""
+    if not Path(pins_path).exists():
+        raise PinsRefused("cohort-pins-v2.json is absent: the cohort is not published")
+    data = Path(pins_path).read_bytes()
+    pins = json.loads(data.decode("utf-8"))
+    if pins.get("kind") != PINS_KIND:
+        raise PinsRefused("pins kind mismatch")
+    if pins.get("spec_rules_sha256") != spec["spec_rules_sha256"]:
+        raise PinsRefused("pins are not bound to the frozen rules digest")
+    if Path(sha_path).read_text(encoding="ascii").split()[0] != hashlib.sha256(data).hexdigest():
+        raise PinsRefused("cohort-pins-v2.sha256 does not match the pins file")
+    if not Path(log_path).exists() or hashlib.sha256(Path(log_path).read_bytes()).hexdigest() != pins["publication_log_sha256"]:
+        raise PinsRefused("committed publication log does not match the pins")
+    return pins
+
+
+def materialize(spec, pins):
+    """In-memory view of the spec with the pins filled in. Used for admission. Nothing is written."""
+    view = copy.deepcopy(spec)
+    by_key = {c["case_key"]: c for c in pins["cases"]}
+    for case in view["cases"]:
+        pinned = by_key.get(case["case_key"])
+        case["consumer_attempt_id"] = pinned["consumer_attempt_id"] if pinned else PLACEHOLDER + ":" + case["case_key"]
+    for field in PIN_FIELDS:
+        view["consumer"][field] = pins["consumer"][field]
+    view["consumer"]["pin_status"] = "PINNED_PUBLICATION"
+    return view
+
+
+def pin_problems(spec):
+    """Placeholders left in a materialized view. Admission refuses before any bundle is read while any remain."""
+    problems = [f"consumer.{f} is a placeholder" for f in PIN_FIELDS
+                if str(spec["consumer"].get(f, "")).startswith("PENDING")]
+    problems += [f"{c['case_key']}: consumer_attempt_id is a placeholder" for c in spec["cases"]
+                 if str(c.get("consumer_attempt_id", "")).startswith("PENDING")]
+    return problems
+
+
+# ------------------------------------------------------------------ admission
 
 def load_supersession(lake_root):
-    """Map superseded attempt id -> index entry, from every lake SUPERSESSION index (append-only).
-
-    Each index file names an object (results/objects/sha256/<hh>/<sha>) whose bytes are verified
-    against the sha in its path before parsing.
-    """
+    """Map superseded attempt id -> index entry from every SUPERSESSION index (append-only, digest-verified)."""
     root = Path(lake_root) / "results/plate2bar/SUPERSESSION"
     superseded = {}
     for index_path in sorted(root.glob("*.json")):
@@ -108,49 +149,34 @@ def load_supersession(lake_root):
     return superseded
 
 
-def pin_problems(spec):
-    """Placeholders left in the spec. Admission refuses before any bundle is read while any remain."""
-    problems = [f"consumer.{f} is a placeholder" for f in ("consumer_revision", "native_build", "image_id",
-                                                          "projection_id", "projection_policy")
-                if str(spec["consumer"].get(f, "")).startswith("PENDING")]
-    problems += [f"{c['case_key']}: consumer_attempt_id is a placeholder" for c in spec["cases"]
-                 if c["consumer_attempt_id"].startswith("PENDING")]
-    return problems
+def admit_cohort(view, records, superseded):
+    """Hard gate on a materialized view. records: {case_key: admission record from the published bundle}.
 
-
-def admit_cohort(spec, records, superseded):
-    """Hard gate (item 7). records: {case_key: dict(attempt_id, package_id, source_manifest_sha256,
-    consumer_revision, native_build)} for the final attempt of each case.
-
-    REFUSED_ADMISSION if any attempt is superseded, the attempt or package id differs from the pinned
-    spec, the SOURCE manifest digest differs, or the cohort does not share one consumer head and native build.
+    REFUSED_ADMISSION on placeholders, a superseded attempt, attempt or package mismatch, SOURCE manifest digest
+    mismatch, isolation.json absent or incomplete, a native or isolation identity that differs from the pins,
+    or a cohort that does not share one head, native build, image, projection id and projection policy.
     """
-    reasons = pin_problems(spec)
+    reasons = pin_problems(view)
     if reasons:
         return {"status": "REFUSED_ADMISSION", "reasons": reasons, "consumer_revision": None, "native_build": None}
-    pins = spec["consumer"]
-    for case in spec["cases"]:
+    pins = view["consumer"]
+    for case in view["cases"]:
         key = case["case_key"]
         rec = records.get(key)
         if rec is None:
             reasons.append(f"{key}: no final attempt record")
             continue
         if rec["attempt_id"] != case["consumer_attempt_id"]:
-            reasons.append(f"{key}: attempt id differs from the pinned spec")
+            reasons.append(f"{key}: attempt id differs from the pinned publication")
         if rec["package_id"] != case["package_id"]:
-            reasons.append(f"{key}: package id differs from the pinned spec")
+            reasons.append(f"{key}: package id differs from the spec")
         if rec["source_manifest_sha256"] != case["source_manifest"]["sha256"]:
             reasons.append(f"{key}: SOURCE manifest sha256 differs from consumption.json original digest")
-        iso = rec.get("isolation")
         if rec["consumer_revision"] != pins["consumer_revision"]:
             reasons.append(f"{key}: consumer revision differs from the pinned publication")
         if rec["native_build"] != pins["native_build"]:
             reasons.append(f"{key}: native build differs from the pinned publication")
         iso = rec.get("isolation")
-        if iso is not None and set(iso) == ISOLATION_KEYS:
-            for field in ("image_id", "projection_id", "projection_policy"):
-                if iso[field] != pins[field]:
-                    reasons.append(f"{key}: isolation {field} differs from the pinned publication")
         if iso is None:
             reasons.append(f"{key}: isolation.json absent")
         elif set(iso) != ISOLATION_KEYS:
@@ -162,28 +188,26 @@ def admit_cohort(spec, records, superseded):
                 reasons.append(f"{key}: isolation.json has a null identity field")
             if iso["native_extension_sha256"] != rec["native_build"]:
                 reasons.append(f"{key}: isolation native sha differs from the executed native identity")
+            for field in ("image_id", "projection_id", "projection_policy"):
+                if iso[field] != pins[field]:
+                    reasons.append(f"{key}: isolation {field} differs from the pinned publication")
         if rec["attempt_id"] in superseded:
-            reasons.append(f"{key}: attempt {rec['attempt_id']} is superseded ({superseded[rec['attempt_id']]['reason_code']})")
+            reasons.append(f"{key}: attempt {rec['attempt_id']} is superseded "
+                           f"({superseded[rec['attempt_id']]['reason_code']})")
     heads = {r["consumer_revision"] for r in records.values()}
     natives = {r["native_build"] for r in records.values()}
     if len(heads) != 1 or len(natives) != 1:
         reasons.append("cohort does not share one consumer head and native build")
-    isos = [r["isolation"] for r in records.values()
-            if r.get("isolation") and set(r["isolation"]) == ISOLATION_KEYS]
+    isos = [r["isolation"] for r in records.values() if r.get("isolation") and set(r["isolation"]) == ISOLATION_KEYS]
     for field in ("image_id", "projection_id", "projection_policy"):
         if len({i[field] for i in isos}) > 1:
             reasons.append(f"isolation {field} differs across the cohort")
     status = "ADMITTED" if not reasons else "REFUSED_ADMISSION"
-    return {"status": status, "reasons": reasons,
-            "consumer_revision": heads.pop() if len(heads) == 1 else None,
-            "native_build": natives.pop() if len(natives) == 1 else None}
+    return {"status": status, "reasons": reasons, "consumer_revision": pins["consumer_revision"],
+            "native_build": pins["native_build"]}
 
 
-# ------------------------------------------------------------- adapter v2
-
-ISOLATION_KEYS = frozenset({"image_id", "docker_argv_sha256", "probe_summary_sha256", "probe_passed",
-                            "native_extension_sha256", "projection_id", "projection_policy"})
-
+# ------------------------------------------------------------------ adapter
 
 class ConsumerAdapterV2(LakeConsumerResultAdapter):
     """Extraction-only extension of the v1 lake adapter. Copies emitted values; never computes them."""
@@ -231,8 +255,10 @@ class ConsumerAdapterV2(LakeConsumerResultAdapter):
         return [(r["code"], r.get("scope")) for r in b.read("refusal.json").get("refusals", [])]
 
     def cable_payload_emitted(self, case_key):
-        """True when a vertical payload (nominal or intervals) is emitted; False for a typed refusal."""
-        payload = self._cable(case_key)
+        try:
+            payload = self._cable(case_key)
+        except E.NotEmitted:
+            raise
         return not (isinstance(payload, dict) and "refusal" in payload)
 
     def cable_refusal_code(self, case_key):
@@ -240,10 +266,9 @@ class ConsumerAdapterV2(LakeConsumerResultAdapter):
         return payload["refusal"] if isinstance(payload, dict) and "refusal" in payload else None
 
 
-# ------------------------------------------------------- SOURCE helpers (A)
+# ------------------------------------------------------------------ SOURCE helpers and A rows
 
 def source_streams(lake_root, case):
-    """Parsed SOURCE CSV streams declared by the case (force, lpt, angle), verified by digest."""
     out = {}
     for name, entry in case["source_streams"].items():
         if name in ("force", "lpt", "angle"):
@@ -252,7 +277,7 @@ def source_streams(lake_root, case):
 
 
 def source_identity_rows(streams):
-    """Recomputed identity of each SOURCE stream. Consumer identity records are compared when emitted."""
+    """Recomputed identity of each SOURCE stream (sample_index first/last/count, gaps, binary64 hashes)."""
     rows = {}
     for name, cols in streams.items():
         values = {k: v for k, v in cols.items() if k not in ("sample_index", "time_s", "slack")}
@@ -260,12 +285,6 @@ def source_identity_rows(streams):
         rows[name] = V.sample_identity_record(cols["sample_index"], cols["time_s"], values)
     return rows
 
-
-def _manifest_clock_edges(view, device):
-    return view["devices"][device]["edge_native_times_s"]
-
-
-# ---------------------------------------------------------- rows (A)
 
 def _row(name, status, **extra):
     return dict(quantity=name, status=status, **extra)
@@ -282,15 +301,15 @@ def _clock_a_v2(case, adapter, view, expect_no_map, lpt_times):
         return _row("CLOCK_IDENT_A", "NOT_EMITTED", reason=str(exc))
     if expect_no_map:
         return _row("CLOCK_IDENT_A", "FAIL", reason="coupled map emitted where the refusal is expected")
-    x_edges = _manifest_clock_edges(view, "lpt")
-    y_edges = _manifest_clock_edges(view, "force")
+    x_edges = view["devices"]["lpt"]["edge_native_times_s"]
+    y_edges = view["devices"]["force"]["edge_native_times_s"]
     ident = R.affine_identification(x_edges, y_edges, view["capture_error_bound_s"])
     if ident["status"] != "ADMITTED":
         return _row("CLOCK_IDENT_A", "FAIL", independent=ident["status"], reason="independent identification refused")
     alpha_n, beta_n = V.clock_nominal_from_endpoints(x_edges, y_edges)
     nominal_exact = (R.parse_rational(got["nominal_alpha"]) == alpha_n
                      and R.parse_rational(got["nominal_beta"]) == beta_n)
-    vertices = ident["vertices"]  # (alpha, beta) exact
+    vertices = ident["vertices"]
     consumer_vertices = {(R.parse_rational(b), R.parse_rational(a)) for a, b in got["polygon_vertices"]}
     polygon_exact = consumer_vertices == set(vertices)
     beta_raw = got["beta_interval"]
@@ -312,7 +331,7 @@ def _clock_a_v2(case, adapter, view, expect_no_map, lpt_times):
         checks[f"B_total_{end}_covers_parts"] = F(comp["B_total"]) * (1 + 16 * R.U) >= sum(parts)
         b_total_ends.append(comp["B_total"])
     checks["max_bound_is_window_max"] = float(got["max_bound_s"]) == max(b_total_ends)
-    ok = (nominal_exact and polygon_exact and beta_ok and window_in_source and all(checks.values()))
+    ok = nominal_exact and polygon_exact and beta_ok and window_in_source and all(checks.values())
     return _row("CLOCK_IDENT_A", "PASS" if ok else "FAIL", independent="ADMITTED", nominal_exact=nominal_exact,
                 polygon_exact=polygon_exact, beta_form=beta_form, beta_interval_contains_exact=beta_ok,
                 window_within_source=window_in_source, checks=checks,
@@ -323,31 +342,35 @@ def _cable_a_v2(case, adapter, angle, quantum, theta_w):
     key = case["case_key"]
     readings, thetas, slack = angle["encoder_length_m"], angle["inclination_rad"], angle["slack"]
     n = len(readings)
-    rows = []
-    if not adapter.cable_payload_emitted(key):
+    try:
+        emitted = adapter.cable_payload_emitted(key)
+    except E.NotEmitted as exc:
+        return [_row("CABLE_NOMINAL_CLAMPED_V1_A", "NOT_EMITTED", reason=str(exc)),
+                _row("CABLE_INTERVAL_V2_A", "NOT_EMITTED", reason=str(exc))]
+    if not emitted:
         code = adapter.cable_refusal_code(key)
-        rows.append(_row("CABLE_NO_VERTICAL_ON_REFUSAL_A",
-                         "PASS" if (code in PRODUCT_PROJECTION_CODES and any(slack)) else "FAIL",
-                         code=code, slack_count=sum(slack), n=n))
-        return rows
+        ok = code in PRODUCT_PROJECTION_CODES and any(slack)
+        return [_row("CABLE_NO_VERTICAL_ON_REFUSAL_A", "PASS" if ok else "FAIL", code=code,
+                     slack_count=sum(slack), n=n)]
+    if any(slack):
+        return [_row("CABLE_NOMINAL_CLAMPED_V1_A", "FAIL", reason="payload emitted with slack samples present")]
+    outside_domain = [i for i, t in enumerate(thetas) if not V.cable_angle_domain(t, theta_w)[1]]
+    if outside_domain:
+        return [_row("CABLE_NOMINAL_CLAMPED_V1_A", "FAIL", reason="inclination outside the uncertainty domain",
+                     first_index=outside_domain[0], count=len(outside_domain))]
     nominal = adapter.cable_nominal(key)
     intervals = adapter.cable_intervals(key)
-    if any(slack):
-        rows.append(_row("CABLE_NOMINAL_CLAMPED_V1_A", "FAIL", reason="payload emitted with slack samples present"))
-        return rows
-    outside = clamped = 0
-    domain_ok = True
-    worst_nom = F(0)
-    nominal_ok = True
     exact_nominal = V.cable_nominal_clamped_polar_v1(readings, thetas)
     exact_intervals = V.cable_displacement_interval_v2(readings, thetas, quantum, theta_w)
+    outside = clamped = 0
+    nominal_ok = True
+    worst_nom = F(0)
     contained, widths_c, widths_e, worst_violation = 0, [], [], F(0)
     for i in range(n):
-        out_flag, in_dom = V.cable_angle_domain(thetas[i], theta_w)
+        out_flag, _ = V.cable_angle_domain(thetas[i], theta_w)
         if out_flag:
             outside += 1
             clamped += 1
-            domain_ok &= in_dom
         tol = R.cable_nominal_tolerance(readings[i], readings[0], exact_nominal[i])
         diff = abs(F(nominal[i]) - exact_nominal[i])
         worst_nom = max(worst_nom, diff - tol)
@@ -361,96 +384,121 @@ def _cable_a_v2(case, adapter, angle, quantum, theta_w):
         widths_e.append(float(hi_r - lo_r))
         worst_violation = max(worst_violation, float(lo_c) - float(lo_r + tol_i), float(hi_r - tol_i) - float(hi_c))
     zero_identity = nominal[0] == 0 and tuple(intervals[0]) == (0.0, 0.0)
-    rows.append(_row("CABLE_NOMINAL_CLAMPED_V1_A", "PASS" if (nominal_ok and domain_ok and zero_identity) else "FAIL",
-                     n=n, clamped_samples=clamped, clamp_within_uncertainty_domain=domain_ok,
-                     zero_sample_identity=zero_identity, max_excess_over_tolerance=float(worst_nom),
-                     tolerance="4e-15(L_i+L_0) + 4u|dz_ref| per sample, CABLE_NOMINAL_CLAMPED_POLAR_V1"))
-    width_ratio = sorted(widths_c[k] / widths_e[k] for k in range(1, n) if widths_e[k] > 0)
+    rows = [_row("CABLE_NOMINAL_CLAMPED_V1_A", "PASS" if (nominal_ok and zero_identity) else "FAIL", n=n,
+                 clamped_samples=clamped, zero_sample_identity=zero_identity, max_excess_over_tolerance=float(worst_nom),
+                 tolerance="4e-15(L_i+L_0) + 4u|dz_ref| per sample, CABLE_NOMINAL_CLAMPED_POLAR_V1")]
+    ratios = sorted(widths_c[k] / widths_e[k] for k in range(1, n) if widths_e[k] > 0)
     rows.append(_row("CABLE_INTERVAL_V2_A", "PASS" if contained == n else "FAIL", n=n,
                      sound_fraction=contained / n, max_violation_m=float(worst_violation),
-                     width_ratio_min_median_max=[width_ratio[0], width_ratio[len(width_ratio) // 2], width_ratio[-1]]
-                     if width_ratio else None,
+                     width_ratio_min_median_max=[ratios[0], ratios[len(ratios) // 2], ratios[-1]] if ratios else None,
                      tolerance="lo_c <= lo_r + tol and hi_c >= hi_r - tol, tol = 4e-15(L_i+L_0) + 4u max(|lo_r|,|hi_r|)"))
     return rows
 
 
-def run_observation_domain_v2(spec, lake_root, adapter):
-    """Phase A v2 over the full record. No protected data is read. Returns rows per case plus admission."""
-    records = {}
-    problems = pin_problems(spec)
-    if problems:
-        return {"phase": "A_OBSERVATION_DOMAIN_V2", "spec_sha256": spec["spec_sha256"],
-                "admission": {"status": "REFUSED_ADMISSION", "reasons": problems}, "cases": {}}
+def _slack_evidence_row(case, lake_root):
+    """DIAGNOSTICS/slack_refusal.json: digest-verified, and it names the product slack refusal code."""
+    entry = case.get("slack_refusal_evidence")
+    if not entry:
+        return None
     try:
-        for case in spec["cases"]:
-            records[case["case_key"]] = adapter.admission_record(case["case_key"])
-    except Exception as exc:  # admission cannot be evaluated: report, never guess
-        return {"phase": "A_OBSERVATION_DOMAIN_V2", "spec_sha256": spec["spec_sha256"],
-                "admission": {"status": "NOT_EVALUATED", "reason": str(exc)}, "cases": {}}
-    superseded = load_supersession(lake_root)
-    admission = admit_cohort(spec, records, superseded)
-    out = {}
-    if admission["status"] != "ADMITTED":
-        return {"phase": "A_OBSERVATION_DOMAIN_V2", "spec_sha256": spec["spec_sha256"],
-                "admission": admission, "cases": {}}
-    for case in spec["cases"]:
-        key, kind = case["case_key"], case["kind"]
-        streams = source_streams(lake_root, case)
-        view = E.load_capture_device_view(lake_root, case["capture_evidence"])
-        lpt_times = streams["lpt"]["time_s"]
-        rows = [_clock_a_v2(case, adapter, view, expect_no_map=(kind == "PLANAR_CONSTRAINED_GUIDE_JITTER"),
-                            lpt_times=lpt_times)]
-        ids = source_identity_rows(streams)
-        rows.append(_row("OBSERVATION_IDENTITY_A", "NOT_EMITTED", reason="no consumer identity record emitted",
-                         source_self_check={k: {"gap_count": v["gap_count"], "strictly_increasing": v["strictly_increasing"],
-                                                "sample_count": v["sample_count"]} for k, v in ids.items()},
-                         reference=ids))
-        if "force" in streams:
-            rows.append(E._compare_force_samples(key, adapter, streams["force"]))
-            rows.append(E._compare_force_stats(key, adapter, streams["force"]))
-        if "lpt" in streams:
-            rows.append(E._compare_lpt_samples(key, adapter, streams["lpt"]))
-        if kind == "PLANAR_CONSTRAINED_GUIDE":
-            rows.append(E._guide_attachment(key, adapter, streams["lpt"]))
-        if "angle" in streams:
-            manifest = E.load_source_manifest(lake_root, case["source_manifest"])
-            quantum, theta_w = E._cable_parameters(manifest)
-            rows.extend(_cable_a_v2(case, adapter, streams["angle"], quantum, theta_w))
-        rows.append(_refusal_row(case, adapter))
-        out[key] = rows
-    return {"phase": "A_OBSERVATION_DOMAIN_V2", "spec_sha256": spec["spec_sha256"], "admission": admission,
-            "cases": out}
+        data = E.load_source_bytes(lake_root, entry)
+    except E.SpecIntegrityError as exc:
+        return _row("SLACK_EVIDENCE_A", "FAIL", reason=str(exc))
+    code = V.SLACK_CODE_CORRESPONDENCE["product_code"]
+    ok = code.encode() in data
+    return _row("SLACK_EVIDENCE_A", "PASS" if ok else "FAIL", digest_verified=True, product_code=code,
+                names_product_code=ok)
 
 
 def _refusal_row(case, adapter):
-    """REFUSAL_TABLE_B: emitted (code, scope) pairs equal the explicit expectation table in the spec."""
+    """REFUSAL_TABLE_B: emitted (code, scope) pairs equal the spec's explicit expectation table."""
     expected = {tuple(x) for x in case["expected_refusals"]}
-    emitted = adapter.refusal_pairs(case["case_key"])
-    result = V.compare_refusals(emitted, expected)
+    result = V.compare_refusals(adapter.refusal_pairs(case["case_key"]), expected)
     row = _row("REFUSAL_TABLE_B", result["status"], **{k: v for k, v in result.items() if k != "status"})
-    slack = case.get("slack_refusal_evidence")
-    if slack:
-        code = V.SLACK_CODE_CORRESPONDENCE["product_code"]
-        present = any(c == code for c, _ in emitted)
+    if case.get("slack_refusal_evidence"):
+        emitted = [c for c, _ in adapter.refusal_pairs(case["case_key"])]
+        present = V.SLACK_CODE_CORRESPONDENCE["product_code"] in emitted
         row["slack_correspondence"] = dict(V.SLACK_CODE_CORRESPONDENCE, product_code_emitted=present)
         row["status"] = "PASS" if (present and result["status"] == "PASS") else "FAIL"
     return row
 
 
-# -------------------------------------------------------- Phase B (protected)
+def run_observation_domain_v2(view, lake_root, adapter):
+    """Phase A v2 over the full record for a materialized (pinned) view. No protected data is read."""
+    problems = pin_problems(view)
+    if problems:
+        return {"phase": "A_OBSERVATION_DOMAIN_V2", "spec_rules_sha256": view["spec_rules_sha256"],
+                "admission": {"status": "REFUSED_ADMISSION", "reasons": problems}, "cases": {}}
+    records = {}
+    try:
+        for case in view["cases"]:
+            records[case["case_key"]] = adapter.admission_record(case["case_key"])
+    except Exception as exc:  # a bundle that cannot be read is an admission failure, not a guess
+        return {"phase": "A_OBSERVATION_DOMAIN_V2", "spec_rules_sha256": view["spec_rules_sha256"],
+                "admission": {"status": "REFUSED_ADMISSION", "reasons": [f"bundle unreadable: {exc}"]}, "cases": {}}
+    admission = admit_cohort(view, records, load_supersession(lake_root))
+    out = {}
+    if admission["status"] != "ADMITTED":
+        return {"phase": "A_OBSERVATION_DOMAIN_V2", "spec_rules_sha256": view["spec_rules_sha256"],
+                "admission": admission, "cases": {}}
+    for case in view["cases"]:
+        out[case["case_key"]] = case_a_rows(case, lake_root, adapter)
+    return {"phase": "A_OBSERVATION_DOMAIN_V2", "spec_rules_sha256": view["spec_rules_sha256"],
+            "admission": admission, "cases": out}
+
+
+def case_a_rows(case, lake_root, adapter):
+    key, kind = case["case_key"], case["kind"]
+    streams = source_streams(lake_root, case)
+    view = E.load_capture_device_view(lake_root, case["capture_evidence"])
+    rows = [_clock_a_v2(case, adapter, view, expect_no_map=(kind == "PLANAR_CONSTRAINED_GUIDE_JITTER"),
+                        lpt_times=streams["lpt"]["time_s"])]
+    ids = source_identity_rows(streams)
+    rows.append(_row("OBSERVATION_IDENTITY_A", "NOT_EMITTED", reason="no consumer identity record emitted",
+                     source_self_check={k: {"gap_count": v["gap_count"], "strictly_increasing": v["strictly_increasing"],
+                                            "sample_count": v["sample_count"]} for k, v in ids.items()},
+                     reference=ids))
+    if "force" in streams:
+        rows.append(E._compare_force_samples(key, adapter, streams["force"]))
+        rows.append(E._compare_force_stats(key, adapter, streams["force"]))
+    if "lpt" in streams:
+        rows.append(E._compare_lpt_samples(key, adapter, streams["lpt"]))
+    if kind == "PLANAR_CONSTRAINED_GUIDE":
+        rows.append(E._guide_attachment(key, adapter, streams["lpt"]))
+    if "angle" in streams:
+        manifest = E.load_source_manifest(lake_root, case["source_manifest"])
+        quantum, theta_w = E._cable_parameters(manifest)
+        rows.extend(_cable_a_v2(case, adapter, streams["angle"], quantum, theta_w))
+    rows.append(_refusal_row(case, adapter))
+    slack = _slack_evidence_row(case, lake_root)
+    if slack is not None:
+        rows.append(slack)
+    return rows
+
+
+# ------------------------------------------------------------------ protected custody
 
 def protected_gate(spec, spec_file_sha256, environ=None, expected_sha256=None):
-    """Refuse unless the phase flag, the lead freeze, and the spec hashes all agree."""
+    """Refuse unless the phase flag, the freeze of the RULES digest, and the spec hashes all agree."""
     environ = os.environ if environ is None else environ
     if environ.get(PHASE_ENV) != "1":
         raise E.ProtectedPhaseRefused(f"{PHASE_ENV} must be '1'")
-    if expected_sha256 is None or expected_sha256 != spec["spec_sha256"]:
-        raise E.ProtectedPhaseRefused("expected v2 spec sha256 does not match the spec")
-    if environ.get(FROZEN_ENV) != spec["spec_sha256"]:
-        raise E.ProtectedPhaseRefused(f"{FROZEN_ENV} must equal the v2 spec sha256 (lead freeze)")
+    if expected_sha256 is None or expected_sha256 != spec["spec_rules_sha256"]:
+        raise E.ProtectedPhaseRefused("expected rules sha256 does not match the spec")
+    if environ.get(FROZEN_ENV) != spec["spec_rules_sha256"]:
+        raise E.ProtectedPhaseRefused(f"{FROZEN_ENV} must equal spec_rules_sha256 (lead freeze of the rules)")
     if not spec_file_sha256:
         raise E.ProtectedPhaseRefused("spec file digest missing")
-    return {"gate": "PASSED", "spec_sha256": spec["spec_sha256"], "spec_file_sha256": spec_file_sha256}
+    return {"gate": "PASSED", "spec_rules_sha256": spec["spec_rules_sha256"], "spec_file_sha256": spec_file_sha256}
+
+
+def _guarded_read(path):
+    """Read through the lake's link- and reparse-refusing guard (biosyngen_benchmark.lake.guarded)."""
+    from biosyngen_benchmark.lake import guarded
+    try:
+        return guarded(path).read_bytes()
+    except Exception as exc:  # any guard refusal or missing file is a custody refusal
+        raise ProtectedReferenceRefused(f"unsafe or missing protected path: {path.name}") from exc
 
 
 def _object_path(lake_root, zone, sha):
@@ -459,19 +507,30 @@ def _object_path(lake_root, zone, sha):
     return Path(lake_root) / zone / "objects/sha256" / sha[:2] / sha
 
 
-def load_protected_reference(lake_root, package_id, kind=None):
-    """Load a package's protected reference ONLY through the index -> catalog -> objects chain.
+def _read_verified(path, sha, size, label):
+    try:
+        data = _guarded_read(path)
+    except ProtectedReferenceRefused:
+        raise ProtectedReferenceRefused(f"protected object missing or unsafe: {label}")
+    if hashlib.sha256(data).hexdigest() != sha or (size is not None and len(data) != size):
+        raise ProtectedReferenceRefused(f"protected object digest or size mismatch: {label}")
+    return data
 
-    protected/references/<package_id>.json {kind, package_id, catalog_sha256}
-    protected/objects/sha256/<hh>/<catalog_sha256>  ProtectedReferenceCatalog (self-hashed)
-    each files[] entry at protected/objects/sha256/<hh>/<sha256>, verified by sha256 and byte length.
-    Returns {"catalog_sha256", "catalog", "files": {role: {"bytes", "sha256", "media_type"}}}.
+
+def load_protected_reference(lake_root, package_id, kind, expected):
+    """Load one package's protected custody through index -> catalog -> objects, with binding checks.
+
+    expected: {case_id, acquisition_id, source_manifest_sha256, generation_receipt_sha256, producer_revision}
+    (from the frozen rules and the public lake package declaration). Any mismatch refuses.
+    Files are selected by registered role name; every role required for the kind must be present.
     """
+    if kind not in TN.ROLES_BY_KIND:
+        raise ProtectedReferenceRefused(f"unknown kind {kind}")
     index_path = Path(lake_root) / "protected/references" / f"{package_id}.json"
     try:
-        index = json.loads(index_path.read_bytes().decode("utf-8"))
-    except (OSError, ValueError) as exc:
-        raise ProtectedReferenceRefused(f"index unavailable for {package_id}: {exc}") from exc
+        index = json.loads(_guarded_read(index_path).decode("utf-8"))
+    except (ValueError, ProtectedReferenceRefused) as exc:
+        raise ProtectedReferenceRefused(f"index unavailable or unsafe for {package_id}") from exc
     if index.get("kind") != "ProtectedReferenceIndex" or index.get("package_id") != package_id:
         raise ProtectedReferenceRefused("index kind or package id mismatch")
     catalog_sha = index.get("catalog_sha256")
@@ -479,6 +538,10 @@ def load_protected_reference(lake_root, package_id, kind=None):
     catalog = json.loads(cat_bytes.decode("utf-8"))
     if catalog.get("kind") != "ProtectedReferenceCatalog" or catalog.get("package_id") != package_id:
         raise ProtectedReferenceRefused("catalog kind or package id mismatch")
+    for field in ("case_id", "acquisition_id", "source_manifest_sha256", "generation_receipt_sha256",
+                  "producer_revision"):
+        if catalog.get(field) != expected[field]:
+            raise ProtectedReferenceRefused(f"catalog {field} does not match the frozen case binding")
     files = {}
     for item in catalog["files"]:
         data = _read_verified(_object_path(lake_root, "protected", item["sha256"]), item["sha256"],
@@ -487,106 +550,113 @@ def load_protected_reference(lake_root, package_id, kind=None):
             raise ProtectedReferenceRefused(f"duplicate catalog role {item['role']}")
         files[item["role"]] = {"name": item["original_relative_path"], "bytes": data, "sha256": item["sha256"],
                                "media_type": item["media_type"]}
-    if kind is not None:
-        missing = [r for r in ROLES_BY_KIND[kind] if r not in files]
-        if missing:
-            raise ProtectedReferenceRefused(f"catalog lacks required roles: {missing}")
+    missing = [r for r in TN.ROLES_BY_KIND[kind] if r not in files]
+    if missing:
+        raise ProtectedReferenceRefused(f"catalog lacks required roles: {missing}")
     return {"catalog_sha256": catalog_sha, "catalog": catalog, "files": files,
             "producer_revision": catalog.get("producer_revision")}
 
 
-def _read_verified(path, sha, size, label):
-    try:
-        data = path.read_bytes()
-    except OSError as exc:
-        raise ProtectedReferenceRefused(f"protected object missing: {label}") from exc
-    if hashlib.sha256(data).hexdigest() != sha or (size is not None and len(data) != size):
-        raise ProtectedReferenceRefused(f"protected object digest or size mismatch: {label}")
-    return data
-
-
-def truth_reference_document(loaded):
-    """Parse the registered truth-reference role (gzip when the media type says so) into its writer document.
-
-    The document is the producer's own layout. It is NOT interpreted here. Interpretation requires a
-    reviewed normalizer derived from the producer writer code (see normalize_writer_document).
-    """
-    if ROLE_TRUTH_REFERENCE not in loaded["files"]:
-        raise ProtectedReferenceIncomplete("catalog has no truth-reference role")
-    entry = loaded["files"][ROLE_TRUTH_REFERENCE]
-    raw = entry["bytes"]
-    if entry["media_type"] in ("application/gzip", "application/x-gzip"):
-        raw = gzip.decompress(raw)
-    return json.loads(raw.decode("utf-8"))
-
-
-def normalize_writer_document(kind, loaded, source_manifest=None):
+def normalize_writer_document(kind, loaded, source_manifest, case_id):
     """Normalize the verified catalog roles with the versioned truth normalizer (truth_normalizer.py)."""
     try:
-        return TN.normalize_reference(kind, loaded["files"], source_manifest)
+        return TN.normalize_reference(kind, loaded["files"], source_manifest, case_id=case_id)
     except TN.NormalizationRefused as exc:
         raise ProtectedReferenceIncomplete(f"{kind}: {exc}") from exc
 
 
 def normalized_from_document(doc):
-    """Validate a normalized comparison input (the output of a reviewed normalizer)."""
     if doc.get("kind") != NORMALIZED_REFERENCE_KIND:
         raise ProtectedReferenceIncomplete("normalized reference kind mismatch")
-    for field in ("clocks", "force_true_sample_times_s", "force_reference", "force_noise_sd_n"):
+    for field in ("clocks", "force_true_times_s", "lpt_true_times_s"):
         if field not in doc:
             raise ProtectedReferenceIncomplete(f"normalized reference lacks {field}")
     return doc
 
 
-# Phase B comparisons. Inputs are the consumer extracted values and the normalized reference.
+def producer_binding_check(source_manifest_bytes):
+    """Runtime binding (review item 11). The producer files imported by the evaluator must match the blobs recorded
+    at their frozen revisions, after CRLF to LF normalization (the worktree is checked out with CRLF). The numpy and
+    scipy versions must match the versions recorded in the public spatial SOURCE manifest."""
+    import numpy
+    import scipy
+    manifest = json.loads(source_manifest_bytes.decode("utf-8"))
+    world = manifest.get("world") or {}
+    if world and (world.get("numpy") != numpy.__version__ or world.get("scipy") != scipy.__version__):
+        return {"status": "REFUSED", "reason": "numpy or scipy version differs from the SOURCE record"}
+    repo = HERE.parents[1]
+    for rev, files in PRODUCER_BINDING.items():
+        for rel, digest in files.items():
+            data = (repo / rel).read_bytes().replace(b"\r\n", b"\n")
+            if hashlib.sha256(data).hexdigest() != digest:
+                return {"status": "REFUSED", "reason": f"producer file {rel} differs from {rev}"}
+    return {"status": "BOUND", "revisions": sorted(PRODUCER_BINDING), "files": sum(len(f) for f in PRODUCER_BINDING.values())}
+
+
+PRODUCER_BINDING = {
+    "2553b36f38bad7307d429d58950b7c6ee61a3afc": {
+        "biosyngen/spatial/force_acquisition.py": "c06f69ad61bed0a458b50f3a87595816c7b8d548fc0ff76d101e287e61fb8b1e",
+        "biosyngen/i1/instruments.py": "9b9facee8dce04424124f936e33ba05cfb539b883e5cbbde7e728c4b4946d891",
+        "biosyngen/spatial/cable_observation.py": "13be1113947dae75bd1862c2c576cdb37f888371a578546606b524879ae64308",
+        "biosyngen/spatial/plate_observation.py": "e78876b1fbafcab2850c1689611e2eef7d13a3b4174448db8e287c9d9c482451",
+        "scripts/export_spatial_hold_observations.py": "3f7ed4f8a321f01325b0a4084b7b8b04e3f7ade5eeb7a39f58fd9421156ca972",
+    },
+    "9732c84e1737e5e52ec436799a31c439324770e0": {
+        "biosyngen/i2/paired_export.py": "e96fc5ffc07b460778dd0ae0df37f31071a0ee0a405f94d24c83da73d426aeae",
+        "biosyngen/i2/cable_geometry.py": "9cc24f12c06735e774ae69e2fbe5687b4faa510c262e3bc0df8a5382e3592a10",
+        "biosyngen/i1/instruments.py": "9b9facee8dce04424124f936e33ba05cfb539b883e5cbbde7e728c4b4946d891",
+    },
+}
+
+
+# ------------------------------------------------------------------ Phase B comparisons
 
 def clock_containment_b(consumer_nominal_text, b_total, lpt_window_native_s, clocks):
-    """Relative map containment: |consumer nominal map - true relative map| <= B_total at every LPT sample in the window."""
     alpha_c = R.parse_rational(consumer_nominal_text["nominal_alpha"])
     beta_c = R.parse_rational(consumer_nominal_text["nominal_beta"])
+    if len(set(lpt_window_native_s)) < 2:
+        return {"status": "NOT_EMITTED", "reason": "fewer than two LPT samples in the declared window"}
     res = R.relative_map_check(alpha_c, beta_c, F(b_total), lpt_window_native_s, clocks["lpt"], clocks["force"])
     return dict(status="PASS" if res["pass"] else "FAIL", max_error_s=float(res["max_error_s"]),
                 B_total_s=float(res["B_total_s"]), margin_s=float(res["margin_s"]), points=res["points"],
                 statistical=False)
 
 
-def force_stats_b(consumer_stats, ref_force, native_times, sigma_n, step, n_window=None):
-    """Statistical FORCE comparison over the full window against the noiseless model at the true instants.
+def _trapz(times, values):
+    total = 0.0
+    for k in range(len(times) - 1):
+        total += (times[k + 1] - times[k]) * (values[k] + values[k + 1]) / 2
+    return total
 
-    ref_force: {'left': [..], 'right': [..]} model values at the acquisition instants (exact floats).
-    sigma_n: {'left': sd, 'right': sd} per-channel post-filter noise SD (spatial: SOURCE noise_sd_n).
-    Thresholds from references_v2: mean K_SD sigma/sqrt(n) (x sqrt2 for total) + step/2; peak z sigma + step/2;
-    integral K_SD sigma sqrt(sum w^2) + step/2 sum w, on the native (nominal) trapezoid weights.
+
+def force_stats_b(consumer_stats, ref_force, native_times, sigma_n, step):
+    """Statistical FORCE comparison over the full record (per plate and total) against the model reference.
+
+    ref_force: {'left': [...], 'right': [...]} model values at the protected instants of the same samples.
+    sigma_n: {'left': sd, 'right': sd}. Family-wise thresholds from references_v2 (Z_FAMILY and the peak union bound).
     """
-    n = len(ref_force["left"]) if n_window is None else n_window
+    n = len(ref_force["left"])
+    if n < 1:
+        return {"status": "NOT_EMITTED", "reason": "no samples"}
     left, right = [float(x) for x in ref_force["left"]], [float(x) for x in ref_force["right"]]
-    total = [a + b for a, b in zip(left, right)]
     weights = V.trapezoid_weights(native_times)
-    series = {"left": left, "right": right, "total": total}
-    sig_left, sig_right = float(sigma_n["left"]), float(sigma_n["right"])
+    series = {"left": left, "right": right, "total": [a + b for a, b in zip(left, right)]}
     out = {}
     for name, values in series.items():
-        # Total: the two independent channel draws give SD sqrt(sig_L^2 + sig_R^2) and two quantization
-        # errors of at most step/2 each. Passing 2*step with the combined SD gives the total threshold.
         if name == "total":
-            sigma, step_eff = math.sqrt(sig_left ** 2 + sig_right ** 2), 2 * step
+            sigma, step_eff = math.sqrt(float(sigma_n["left"]) ** 2 + float(sigma_n["right"]) ** 2), 2 * step
         else:
-            sigma, step_eff = (sig_left if name == "left" else sig_right), step
-        ref_mean = sum(values) / n
-        ref_peak = max(abs(v) for v in values)
-        ref_int = _trapz(native_times, values)
-        thresholds = {
-            "mean": V.force_mean_threshold(sigma, n, step_eff),
-            "peak": V.force_peak_threshold(sigma, n, step_eff),
-            "integral": V.force_integral_threshold(sigma, weights, step_eff),
-        }
-        refs = {"mean": ref_mean, "peak": ref_peak, "integral": ref_int}
+            sigma, step_eff = float(sigma_n[name]), step
+        refs = {"mean": sum(values) / n, "peak": max(abs(v) for v in values), "integral": _trapz(native_times, values)}
+        thresholds = {"mean": V.force_mean_threshold(sigma, n, step_eff),
+                      "peak": V.force_peak_threshold(sigma, n, step_eff),
+                      "integral": V.force_integral_threshold(sigma, weights, step_eff)}
         cons = consumer_stats.get(name, {}) if consumer_stats else {}
         metrics = {}
         for metric in ("mean", "peak", "integral"):
             value = cons.get(metric)
             if value is None:
-                metrics[metric] = dict(status="NOT_EMITTED", reference=refs[metric], threshold=thresholds[metric])
+                metrics[metric] = dict(status="NOT_EMITTED", threshold=thresholds[metric])
                 continue
             diff = abs(float(value) - refs[metric])
             metrics[metric] = dict(status="PASS" if diff <= thresholds[metric] else "FAIL", consumer=float(value),
@@ -596,21 +666,11 @@ def force_stats_b(consumer_stats, ref_force, native_times, sigma_n, step, n_wind
     return out
 
 
-def _trapz(times, values):
-    t = [float(v) for v in times]
-    total = 0.0
-    for k in range(len(t) - 1):
-        total += (t[k + 1] - t[k]) * (values[k] + values[k + 1]) / 2
-    return total
-
-
 def cable_containment_b(intervals, true_dz, window=None):
-    """Per-sample containment of the true vertical displacement in the consumer interval (B).
-
-    The reference is sampled at the true acquisition instants, matching the observed encoder and angle.
-    The timing discrepancy allowance is therefore zero. window: sample positions (pre-release prefix) or None.
-    """
-    idx = range(len(intervals)) if window is None else window
+    """Per-sample containment of the true vertical displacement in the consumer interval (binary, no inflation)."""
+    idx = list(range(len(intervals))) if window is None else list(window)
+    if not idx:
+        return {"status": "NOT_EMITTED", "n": 0, "reason": "empty window"}
     contained, worst, widths = 0, 0.0, []
     for k in idx:
         lo, hi = intervals[k]
@@ -619,34 +679,63 @@ def cable_containment_b(intervals, true_dz, window=None):
         worst = max(worst, viol)
         contained += viol == 0.0
         widths.append(float(hi) - float(lo))
-    count = len(list(idx))
     widths.sort()
-    return dict(status="PASS" if contained == count else "FAIL", n=count,
-                containment_fraction=contained / count, max_violation_m=worst,
-                width_min_median_max_m=[widths[0], widths[len(widths) // 2], widths[-1]] if widths else None,
+    count = len(idx)
+    return dict(status="PASS" if contained == count else "FAIL", n=count, containment_fraction=contained / count,
+                max_violation_m=worst, width_min_median_max_m=[widths[0], widths[len(widths) // 2], widths[-1]],
                 statistical=False, allowance_m=0.0)
 
 
 def event_brackets_b(brackets):
-    """Brackets are compared only when emitted. The v2 extraction emits none, so NOT_EMITTED."""
     if brackets is None:
         return dict(status="NOT_EMITTED")
-    raise NotImplementedError("event bracket units must be declared before comparison")
+    return dict(status="NOT_EMITTED", reason="bracket units are undeclared; comparison not defined")
 
 
-# ----------------------------------------------------- receipts and publication
+# ------------------------------------------------------------------ verdicts
 
-def build_execution_receipt(*, case_key, attempt_id, bundle_sha256, spec_sha256, spec_file_sha256,
+def flatten_statuses(rows):
+    """(name, status) pairs for the verdict. FORCE statistics are flattened per channel and metric."""
+    out = []
+    for row in rows:
+        if "detail" in row and isinstance(row["detail"], dict) and row["quantity"] == "FORCE_STATS_A":
+            for name, d in row["detail"].items():
+                st = "PASS" if d.get("ok") else ("FAIL" if "ok" in d else d.get("status", "NOT_EMITTED"))
+                out.append((f"FORCE_STATS_A.{name}", st))
+        elif isinstance(row, dict) and "status" in row:
+            out.append((row.get("quantity", "?"), row["status"]))
+        elif isinstance(row, dict):
+            for key, value in row.items():
+                if isinstance(value, dict) and "status" in value:
+                    out.append((key, value["status"]))
+                elif isinstance(value, dict) and "result" in value:
+                    for ch, metrics in value["result"].items():
+                        for m, d in metrics.items():
+                            out.append((f"{key}.{ch}.{m}", d["status"]))
+    return out
+
+
+def case_verdict(named):
+    """PASS only if every applicable row passed. FAIL if any applicable row failed. Otherwise INCOMPLETE.
+    Limitation statuses are listed, not counted."""
+    applicable = [(n, s) for n, s in named if s not in LIMITATION_STATUSES]
+    limitations = sorted({f"{n}:{s}" for n, s in named if s in LIMITATION_STATUSES})
+    if any(s == "FAIL" for _, s in applicable):
+        verdict = "FAIL"
+    elif applicable and all(s == "PASS" for _, s in applicable):
+        verdict = "PASS"
+    else:
+        verdict = "INCOMPLETE"
+    return {"verdict": verdict, "applicable_rows": len(applicable),
+            "not_pass": sorted({f"{n}:{s}" for n, s in applicable if s != "PASS"}), "limitations": limitations}
+
+
+def build_execution_receipt(*, case_key, attempt_id, bundle_sha256, spec_rules_sha256, spec_file_sha256,
                             catalog_sha256, evaluator_commit, started_utc, finished_utc, outcomes_sha256):
-    """Per-case execution receipt (not published as an EvaluationReceipt by itself)."""
     return {"case_key": case_key, "consumer_attempt_id": attempt_id, "result_bundle_sha256": bundle_sha256,
-            "spec_sha256": spec_sha256, "spec_file_sha256": spec_file_sha256,
+            "spec_rules_sha256": spec_rules_sha256, "spec_file_sha256": spec_file_sha256,
             "protected_reference_catalog_sha256": catalog_sha256, "evaluator_commit": evaluator_commit,
             "started_utc": started_utc, "finished_utc": finished_utc, "outcomes_sha256": outcomes_sha256}
-
-
-def canonical_record_bytes(obj):
-    return E.canonical_bytes(obj)
 
 
 def build_evaluation_receipt(*, execution_id, spec_file_sha256, result_bundle_sha256, catalog_sha256,
@@ -659,7 +748,6 @@ def build_evaluation_receipt(*, execution_id, spec_file_sha256, result_bundle_sh
 
 
 def publish_evaluation_cli(lake_root, attempt_id, receipt_path, spec_path, outcomes_path, bsg_root, python):
-    """Run the lake command. Exit status and stderr are returned to the caller, never swallowed."""
     proc = subprocess.run([python, "-m", "scripts.biomechanics_lake", "--root", str(lake_root),
                            "publish-evaluation", attempt_id, str(receipt_path), str(spec_path), str(outcomes_path)],
                           cwd=bsg_root, capture_output=True, text=True, encoding="utf-8")
@@ -668,8 +756,15 @@ def publish_evaluation_cli(lake_root, attempt_id, receipt_path, spec_path, outco
     return proc.stdout
 
 
+def result_publication_manifest(lake_root, attempt_id):
+    """result_bundle for EvaluationReceipt: the manifest digest recorded by the result PublicationReceipt."""
+    receipt = json.loads(_guarded_read(Path(lake_root) / "results/plate2bar" / f"{attempt_id}.json").decode("utf-8"))
+    if receipt.get("kind") != "PublicationReceipt" or receipt.get("publication_id") != attempt_id:
+        raise RuntimeError("result publication receipt mismatch")
+    return receipt["manifest"]
+
+
 def _read_stored(lake_root, sha):
-    """Protected object bytes for a digest. A missing object is a refusal, never a silent pass."""
     try:
         return _object_path(lake_root, "protected", sha).read_bytes()
     except OSError as exc:
@@ -677,17 +772,12 @@ def _read_stored(lake_root, sha):
 
 
 def readback_evaluation(lake_root, execution_id, receipt_bytes, spec_bytes, outcomes_bytes):
-    """Read the published evaluation objects back from the protected store and compare bytes.
-
-    Checks the PublicationReceipt, the evaluation object, and the specification and outcomes objects
-    stored under their file-byte digests.
-    """
+    """Read the published evaluation objects back from the protected store and compare bytes."""
     pub_path = Path(lake_root) / "evaluations/protected" / f"{execution_id}.json"
     pub = json.loads(pub_path.read_bytes().decode("utf-8"))
     if pub.get("publication_id") != execution_id or pub.get("zone") != "evaluations-protected":
         raise RuntimeError("evaluation publication receipt mismatch")
-    stored = _read_stored(lake_root, pub["manifest"])
-    if stored != receipt_bytes:
+    if _read_stored(lake_root, pub["manifest"]) != receipt_bytes:
         raise RuntimeError("stored EvaluationReceipt bytes differ")
     checks = {"evaluation": True}
     for name, data in (("specification", spec_bytes), ("outcomes", outcomes_bytes)):

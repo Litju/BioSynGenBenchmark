@@ -193,30 +193,39 @@ def cable_width_ratio(consumer_lo, consumer_hi, exact_lo, exact_hi):
 # --------------------------------------------------- FORCE statistical B (derived)
 
 # Model-discrepancy allowance: zero. The protected reference is the noiseless filtered model sampled at
-# the SAME true acquisition instants as the observed samples (planar: analog interpolation at
-# force_true_sample_times_s; spatial: np.interp at the truth list). Mean, peak and integral therefore
+# the SAME true acquisition instants as the observed samples (spatial only: MODEL_REFERENCE_NOISELESS_V1 at
+# protected force_true_times_s; planar FORCE is not compared). Mean, peak and integral therefore
 # compare like with like, and nothing in the statistic depends on a timing or interpolation mismatch.
 FORCE_MODEL_DISCREPANCY_ALLOWANCE_N = F(0)
-STAT_ALPHA = 1e-3  # per-quantity two-sided failure probability used for the peak threshold
-K_SD = 4  # k for mean and integral thresholds
+# Family-wise statistical control (fixed in the rules before any protected access).
+# alpha = 1e-3 is the family-wise two-sided false-FAIL budget over all B statistical FORCE comparisons in the
+# cohort. M_FAMILY = 36 = 4 spatial cases x 3 channels (left, right, total) x 3 metrics (mean, peak, integral),
+# counted whether or not the consumer emits the quantity. Mean and integral use a Bonferroni z over the family.
+# Peaks use the stricter union bound over the n samples as well, so the peak z is Phi^-1(1 - alpha/(2 m n)).
+# The union bound holds under dependence, so the shared spatial noise seeds do not invalidate it.
+STAT_ALPHA = 1e-3
+M_FAMILY = 36
+Z_FAMILY = NormalDist().inv_cdf(1 - STAT_ALPHA / (2 * M_FAMILY))
 
 
 def force_channel_sigma(*, spatial_noise_sd_n=None, planar_noise_sd=None, planar_scale=None):
     """Per-channel post-filter noise SD in newtons.
 
     Spatial: SOURCE manifest force.noise_sd_n (0.15), the same for both plates.
-    Planar: noise_sd[c] * force_noise_scale, output FZ = channel c = 1 (planar_noise_sd = (0.8, 1.5, 0.15)).
-    The planar per-case scale is not in any SOURCE manifest and must come from the protected reference.
+    Planar: SOURCE operator_notes force_front_end noise_sd for the FZ channel (public). The per-case noise
+    scale is already applied in that front end (paired_export.py:291), so no protected value is needed.
+    The planar FORCE comparison is not performed (MODEL_DOMAIN_MISMATCH_NOT_COMPARED); this helper only
+    gives the public number.
     """
     if spatial_noise_sd_n is not None:
         return float(spatial_noise_sd_n)
-    if planar_noise_sd is None or planar_scale is None:
-        raise ValueError("planar sigma needs the protected per-case noise scale")
-    return float(planar_noise_sd[1]) * float(planar_scale)
+    if planar_noise_sd is None:
+        raise ValueError("planar sigma needs the SOURCE front-end noise_sd (FZ channel)")
+    return float(planar_noise_sd)
 
 
 def force_mean_threshold(sigma, n, step, total=False):
-    """STATISTICAL mean threshold K_SD * sigma_mean + step/2 + allowance.
+    """STATISTICAL mean threshold Z_FAMILY * sigma_mean + step/2 + allowance.
 
     The acquisition draws noise independently per sample and per channel (post-filter), so the mean of
     n samples has SD sigma/sqrt(n). Left and right draws are independent, so the total has sqrt(2) sigma/sqrt(n).
@@ -225,18 +234,18 @@ def force_mean_threshold(sigma, n, step, total=False):
     if n < 1:
         raise ValueError("n must be positive")
     scale = math.sqrt(2) if total else 1.0
-    return K_SD * scale * sigma / math.sqrt(n) + step / 2 + float(FORCE_MODEL_DISCREPANCY_ALLOWANCE_N)
+    return Z_FAMILY * scale * sigma / math.sqrt(n) + step / 2 + float(FORCE_MODEL_DISCREPANCY_ALLOWANCE_N)
 
 
 def force_peak_threshold(sigma, n, step, total=False):
-    """STATISTICAL peak threshold z sigma_total + step/2 + allowance, with z = Phi^-1(1 - STAT_ALPHA/(2n)).
+    """STATISTICAL peak threshold z sigma_total + step/2 + allowance, with z = Phi^-1(1 - alpha/(2 m n)).
 
     |max_k |y_k| - max_k |r_k|| <= max_k |noise_k + quant_k| over the same n sample instants, and a
     union bound over n two-sided Gaussian tails gives failure probability at most STAT_ALPHA.
     """
     if n < 1:
         raise ValueError("n must be positive")
-    z = NormalDist().inv_cdf(1 - STAT_ALPHA / (2 * n))
+    z = NormalDist().inv_cdf(1 - STAT_ALPHA / (2 * M_FAMILY * n))
     scale = math.sqrt(2) if total else 1.0
     return z * scale * sigma + step / 2 + float(FORCE_MODEL_DISCREPANCY_ALLOWANCE_N)
 
@@ -251,14 +260,14 @@ def trapezoid_weights(native_times):
 
 
 def force_integral_threshold(sigma, weights, step, total=False):
-    """STATISTICAL integral threshold K_SD sigma sqrt(sum w^2) (x sqrt2 for total) + step/2 sum w + allowance.
+    """STATISTICAL integral threshold Z_FAMILY sigma sqrt(sum w^2) (x sqrt2 for total) + step/2 sum w + allowance.
 
     The integral is a linear combination of independent noise terms, so its SD is sigma sqrt(sum w^2).
     Labelled NOMINAL_GRID_NOT_PHYSICAL_TIME: the weights come from native (nominal) time labels.
     """
     w = [float(v) for v in weights]
     scale = math.sqrt(2) if total else 1.0
-    return (K_SD * scale * sigma * math.sqrt(sum(v * v for v in w)) + step / 2 * sum(w)
+    return (Z_FAMILY * scale * sigma * math.sqrt(sum(v * v for v in w)) + step / 2 * sum(w)
             + float(FORCE_MODEL_DISCREPANCY_ALLOWANCE_N))
 
 

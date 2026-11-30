@@ -1,55 +1,48 @@
-"""Pin the RES-908 v2 final cohort to its publication. Deterministic; writes spec-v2.json and spec-v2.sha256.
+"""Pin the RES-908 v2 final cohort. Writes only cohort-pins-v2.json, cohort-pins-v2.sha256 and a byte copy of the
+publication log. It never alters spec-v2.json or spec-v2.sha256.
 
 Usage (from the worktree root):
     <venv python> -m evaluation.res908.pin_cohort --publication-log LOG.jsonl [--check]
 
-LOG.jsonl has one JSON object per line, one per package:
+LOG.jsonl has one JSON object per line, one per package, with exactly these fields:
     package_id, attempt_id, source_manifest_sha256, consumer_revision, native_build,
     image_id, projection_id, projection_policy
 
 Validation (all must hold, else nothing is written and the exit status is 1):
-  - exactly the eight spec packages, each once; no extra package
-  - attempt_id starts with plate2bar-, is unique, and is not listed in any SUPERSESSION index
+  - exactly the eight spec packages, each once; no extra package; attempt ids unique
+  - attempt_id starts with plate2bar-, and is not listed in any SUPERSESSION index
   - source_manifest_sha256 equals the spec's SOURCE manifest digest for that package
   - consumer_revision is a 40-hex value different from the superseded 17437d00 head
   - consumer_revision, native_build, image_id, projection_id and projection_policy are identical across the cohort
     and are not placeholders
 
-On success the consumer pins and the case attempt ids are written, spec_sha256 is recomputed with the same
-canonical rule as the generator, and spec-v2.sha256 is rewritten. The output is a pure function of the spec
-and the log bytes: running it twice gives identical files. --check validates without writing.
-
-No protected path is read. Supersession and SOURCE digests come from the public lake.
+The pins file is a pure function of the rules spec and the log bytes; running twice gives identical files.
+Phase A and Phase B re-verify the pins against the published bundles; pin_cohort does not do that check.
 """
 
 import argparse
-import copy
 import hashlib
 import json
 import os
 import re
 from pathlib import Path
 
-from . import evaluate as E
 from . import evaluate_v2 as E2
 
 HERE = Path(__file__).resolve().parent
 SPEC_PATH = HERE / "spec-v2.json"
-HASH_PATH = HERE / "spec-v2.sha256"
 SUPERSEDED_HEAD = "17437d0078a1b64e47f39c0cd757beeba9435180"
 PIN_FIELDS = ("consumer_revision", "native_build", "image_id", "projection_id", "projection_policy")
 LOG_FIELDS = frozenset({"package_id", "attempt_id", "source_manifest_sha256", *PIN_FIELDS})
-PLACEHOLDER = "PENDING_PUBLICATION"
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
 
 class PinRefused(RuntimeError):
-    """The publication log does not match the spec, or the cohort is not a single consistent publication."""
+    """The publication log does not match the rules, or the cohort is not one consistent publication."""
 
 
 def load_log(path):
-    """Parse the JSON-lines log. Returns (records, log_sha256). Rejects unknown or missing fields."""
     data = Path(path).read_bytes()
     records = []
     for number, line in enumerate(data.decode("utf-8").splitlines(), start=1):
@@ -59,11 +52,10 @@ def load_log(path):
         if set(rec) != LOG_FIELDS:
             raise PinRefused(f"line {number}: fields must be exactly {sorted(LOG_FIELDS)}")
         records.append(rec)
-    return records, hashlib.sha256(data).hexdigest()
+    return records, data
 
 
 def validate(spec, records, superseded):
-    """Return a list of refusal reasons. An empty list means the log can pin the spec."""
     reasons = []
     expected = {c["package_id"]: c for c in spec["cases"]}
     seen = {}
@@ -105,32 +97,24 @@ def validate(spec, records, superseded):
         values = {str(r[field]) for r in records}
         if len(values) != 1:
             reasons.append(f"cohort does not share one {field}")
-        if any(not v or v.startswith(PLACEHOLDER) for v in values):
+        if any(not v or v.startswith(E2.PLACEHOLDER) for v in values):
             reasons.append(f"{field} is empty or a placeholder")
     return reasons
 
 
-def pin(spec, records, log_sha256):
-    """Return a new spec with the publication pins and a recomputed spec_sha256. The input is not modified."""
-    out = copy.deepcopy(spec)
+def build_pins(spec, records, log_sha256):
     by_package = {r["package_id"]: r for r in records}
-    for case in out["cases"]:
-        case["consumer_attempt_id"] = by_package[case["package_id"]]["attempt_id"]
+    cases = []
+    for case in sorted(spec["cases"], key=lambda c: c["case_key"]):
+        rec = by_package[case["package_id"]]
+        cases.append({"case_key": case["case_key"], "package_id": case["package_id"],
+                      "consumer_attempt_id": rec["attempt_id"],
+                      "source_manifest_sha256": rec["source_manifest_sha256"]})
     first = records[0]
-    consumer = out["consumer"]
-    for field in PIN_FIELDS:
-        consumer[field] = first[field]
-    consumer["pin_status"] = "PINNED_PUBLICATION"
-    consumer["publication_log_sha256"] = log_sha256
-    out["spec_sha256"] = E.spec_digest(out)
-    return out
-
-
-def serialize(spec):
-    """Canonical spec bytes and the committed hash-file text. Deterministic."""
-    data = E.canonical_bytes(spec)
-    hash_text = f"{spec['spec_sha256']}  spec-v2.json\n"
-    return data, hash_text
+    return {"kind": E2.PINS_KIND, "schema": "RES908-COHORT-PINS-2.0",
+            "spec_rules_sha256": spec["spec_rules_sha256"],
+            "publication_log": "cohort-publication-log-v2.jsonl", "publication_log_sha256": log_sha256,
+            "consumer": {f: first[f] for f in PIN_FIELDS}, "cases": cases}
 
 
 def _write_atomic(path, data):
@@ -139,23 +123,25 @@ def _write_atomic(path, data):
     os.replace(tmp, path)
 
 
-def run(log_path, *, spec_path=SPEC_PATH, hash_path=HASH_PATH, lake_root=E2.LAKE_ROOT_DEFAULT, check=False):
+def run(log_path, *, spec_path=SPEC_PATH, lake_root=E2.LAKE_ROOT_DEFAULT, pins_path=E2.PINS_PATH,
+        sha_path=E2.PINS_SHA_PATH, log_out=E2.PUBLICATION_LOG_PATH, check=False):
     spec = json.loads(Path(spec_path).read_bytes().decode("utf-8"))
-    if E.spec_digest(spec) != spec["spec_sha256"]:
-        raise PinRefused("input spec_sha256 does not match its canonical content")
-    records, log_sha = load_log(log_path)
+    if E2.rules_digest(spec) != spec["spec_rules_sha256"]:
+        raise PinRefused("the rules spec does not match its spec_rules_sha256")
+    records, log_bytes = load_log(log_path)
     superseded = E2.load_supersession(lake_root)
     reasons = validate(spec, records, superseded)
     if reasons:
         raise PinRefused("; ".join(reasons))
-    pinned = pin(spec, records, log_sha)
-    data, hash_text = serialize(pinned)
+    pins = build_pins(spec, records, hashlib.sha256(log_bytes).hexdigest())
+    data = E2.E.canonical_bytes(pins)
     if check:
-        return {"status": "VALID_NOT_WRITTEN", "spec_sha256": pinned["spec_sha256"]}
-    _write_atomic(Path(spec_path), data)
-    _write_atomic(Path(hash_path), hash_text.encode("ascii"))
-    return {"status": "PINNED", "spec_sha256": pinned["spec_sha256"],
-            "file_sha256": hashlib.sha256(data).hexdigest(), "publication_log_sha256": log_sha}
+        return {"status": "VALID_NOT_WRITTEN", "pins_sha256": hashlib.sha256(data).hexdigest()}
+    _write_atomic(Path(log_out), log_bytes)
+    _write_atomic(Path(pins_path), data)
+    _write_atomic(Path(sha_path), f"{hashlib.sha256(data).hexdigest()}  cohort-pins-v2.json\n".encode("ascii"))
+    return {"status": "PINNED", "pins_sha256": hashlib.sha256(data).hexdigest(),
+            "publication_log_sha256": pins["publication_log_sha256"], "spec_rules_sha256": spec["spec_rules_sha256"]}
 
 
 def main(argv=None):

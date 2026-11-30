@@ -27,15 +27,20 @@ def _synthetic(n=400, seed=5):
 
 
 class ProducerEquivalence(unittest.TestCase):
-    def test_model_matches_producer_acquisition_up_to_adc_half_step(self):
+    def test_model_matches_producer_acquisition_exactly_after_adc(self):
+        """With noise 0, the producer ADC of the noiseless model equals acquire_force output bit for bit."""
+        from biosyngen.spatial.force_acquisition import ADC_POSITIVE_LIMIT_N, ADC_RANGE_N
         edges, loads = _synthetic()
         samples, truth = acquire_force(edges, loads, DeviceClock(.001, .0021, 35.0), seed=11, noise_sd_n=0.0)
         self.assertEqual(len(truth), len(samples))
         model = MR.noiseless_force_model(edges, loads, list(truth))
-        worst = 0.0
+
+        def adc(value):  # the producer's rounding, force_acquisition.py:81-82
+            return round(max(-ADC_RANGE_N, min(ADC_POSITIVE_LIMIT_N, value)) / ADC_STEP_N) * ADC_STEP_N
+
         for k, s in enumerate(samples):
-            worst = max(worst, abs(s.fz_left_n - model["left"][k]), abs(s.fz_right_n - model["right"][k]))
-        self.assertLessEqual(worst, ADC_STEP_N / 2 + 1e-9)
+            self.assertEqual(adc(model["left"][k]), s.fz_left_n, k)
+            self.assertEqual(adc(model["right"][k]), s.fz_right_n, k)
 
     def test_constant_load_settles_to_the_load(self):
         edges = [0.001 * k for k in range(801)]
