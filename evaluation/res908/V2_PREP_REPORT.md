@@ -5,10 +5,10 @@ v1 modules are byte-unchanged (`git diff d12f05f` on those paths is empty).
 
 ## Freeze object
 
-- **`spec_rules_sha256` = `11b144c57e37ba90b4cd05f89549402d730b6bf9abb4349d80fdbdb0ee188911`**
+- **`spec_rules_sha256` = `0fb838a8a6ac7571441f5e590f8ecd2343db6e89a226235e47888e1bc6a777ea`** (rules revision 2.0.1; supersedes `11b144c5…`, see ADJUDICATION post-freeze correction)
   Canonical SHA-256 of `spec-v2.json` excluding its own field. The spec holds rules and public identities only.
   Cohort pins are not in the spec.
-- File digest (bound as `EvaluationReceipt.specification`): `d0306f587bfdc9dd7270963c7207ac75ae6f18b233c217cb1f7ff04756395d49`
+- File digest (bound as `EvaluationReceipt.specification`): `2b88c2b6ccd9f6a368a8fb17503a3596d15aec5be812bf2d82a5feda6c7a1941`
 - `spec-v2.sha256` commits the rules digest.
 - Phase B gate: `RES908_V2_FROZEN_BY_LEAD` must equal `spec_rules_sha256`.
 
@@ -22,7 +22,7 @@ v1 modules are byte-unchanged (`git diff d12f05f` on those paths is empty).
 
 It refuses without writing for: missing or extra packages, a duplicate attempt, a superseded attempt, a SOURCE digest
 mismatch, the 17437d00 head, a non-40-hex revision, a mixed native build, or a placeholder. `--check` validates only.
-No pins file is committed, because no cohort is published yet. Phase A records `REFUSED_ADMISSION` (pins absent).
+Pins are committed: `cohort-pins-v2.json` sha256 `68dc80e1cff4f32d07bbcde317d74d4ade428dde941e94b7a19633e370179908`, bound to the rules digest above, with the byte copy `cohort-publication-log-v2.jsonl`. `projection_id` is per case; `projection_policy` is cohort-shared (canonical JSON). Phase A and Phase B have not been run under rules 2.0.1.
 
 ## What Phase A and Phase B now verify
 
@@ -86,7 +86,7 @@ The planar FORCE model is not compared because the planar instrument chain (Dual
 ## Tests
 
 Run from the worktree root: `<venv python> -m unittest tests.evaluation.test_res908_references tests.evaluation.test_res908_v2 tests.evaluation.test_res908_truth_normalizer tests.evaluation.test_res908_model_reference tests.evaluation.test_res908_pin_cohort tests.evaluation.test_res908_integration`.
-Result: **111 OK**, about 40 s. Breakdown: references 34 (v1), v2 38, normalizer 15, model reference 6, pins 7, integration 11 (BL-1 real export end to end, typed edge cases, output custody).
+Result: **113 OK**, about 30 s. Breakdown: references 34 (v1), v2 40, normalizer 15, model reference 6, pins 7, integration 11 (BL-1 real export end to end, typed edge cases, output custody).
 
 ## Findings (unchanged)
 

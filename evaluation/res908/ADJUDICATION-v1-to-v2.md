@@ -5,7 +5,7 @@ This record is additive. It lists each v1 FAIL and NOT_EMITTED item (and the v1 
 **These amendments were made after Phase A of v1 and before any protected reference access. v1 specification, hash and results are preserved unchanged.**
 
 - v1 spec: `evaluation/res908/spec-v1.json`, `spec_sha256` `e347044aa6313377339506e3c78b087a173d9645e569e6776a45b299512b21ea` (unchanged file and hash).
-- v2 spec: `evaluation/res908/spec-v2.json`, `spec_sha256` `11b144c57e37ba90b4cd05f89549402d730b6bf9abb4349d80fdbdb0ee188911`, file digest in `spec-v2.sha256`.
+- v2 spec: `evaluation/res908/spec-v2.json`, `spec_sha256` `0fb838a8a6ac7571441f5e590f8ecd2343db6e89a226235e47888e1bc6a777ea`, file digest in `spec-v2.sha256`.
 
 ## Owner-approved corrections
 
@@ -96,3 +96,22 @@ Class A is observation domain. Class B is manufactured reference conformance. Ev
 - Class B rows are not run in prep. The normalizer is tested on synthetic protected-shaped inputs produced by the producer writer.
 
 No protected reference was read to make any of these amendments.
+
+## Post-freeze identity-rule correction (before any protected access)
+
+**Defect.** Rules revision 2.0 declared `projection_id` as a cohort-shared pin, with one value required across the eight packages. The published cohort (publication log, eight bundles) carries one consumer projection per package, so the pin rule rejected the correct publication ("cohort does not share one projection_id"). `projection_policy` is a dict (`policy_schema`, `key_policy_sha256`) and was compared by string form, which is not canonical.
+
+**Fix (rules revision 2.0.1; spec schema unchanged, 2.0).**
+- `projection_id` is pinned per case (`cases[].projection_id` in `cohort-pins-v2.json`) and verified per bundle against `isolation.json`. It is not required to be equal across the cohort.
+- `projection_policy` is cohort-shared and compared in canonical sorted-key JSON form. Non-string pins are canonicalized the same way on both sides.
+- `consumer_revision`, `native_build` and `image_id` remain cohort-shared.
+- The publication-log field set is unchanged. Placeholders are still refused.
+
+**What did not change.** No tolerance, threshold, z-value, family size, comparability label, expected refusal, expected outcome or comparison rule changed. The change affects only the identity pins and their admission check. The rules digest changed only because the pin-field text and `rules_revision` were updated.
+
+**Superseded rules digest:** `11b144c57e37ba90b4cd05f89549402d730b6bf9abb4349d80fdbdb0ee188911` (rules 2.0, never used for pins or admission).
+**Current rules digest:** `0fb838a8a6ac7571441f5e590f8ecd2343db6e89a226235e47888e1bc6a777ea` (rules 2.0.1; recorded in `spec-v2.json` as `superseded_rules_digests`).
+
+**Consequence.** `results-v2/phase-a-v2.json` and the Phase A rows in this record were produced under rules 2.0 and are stale. Phase A has not been rerun under 2.0.1 (per instruction). The v2 dispositions in the table above are withheld until Phase A is rerun under 2.0.1.
+
+**Pins written.** `cohort-pins-v2.json` (sha256 `68dc80e1cff4f32d07bbcde317d74d4ade428dde941e94b7a19633e370179908`), bound to rules digest `0fb838a8…`, with the byte copy `cohort-publication-log-v2.jsonl` (sha256 `a626f8fe45fd8c1b96d5eecfb467c0d0cf1fc203f5aa6bee683441f515d03116`). Phase A and Phase B were not run.
