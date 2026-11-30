@@ -68,16 +68,17 @@ def _vertices(cons):
 
 
 def affine_identification(device_edges, reference_edges, bound, fit=FIT_EDGES, held_out=HELD_OUT_EDGES):
-    """Bounded affine clock identification from four capture edges (independent implementation).
+    """Bounded affine identification between two device clocks from four capture edges.
 
-    device_edges: four device-native capture times (seconds, floats).
-    reference_edges: the four reference edge times (seconds, floats).
-    bound: capture error bound e (seconds). Each fit edge must be consistent with the map
-    within e, and so must each held-out edge jointly with the fit edges.
+    Both devices observe the same four external pulse edges, so the map y = alpha + beta*x from the
+    force-native edges (x = device_edges) to the lpt-native edges (y = reference_edges) is identifiable
+    from device-native edges alone. Each edge carries capture error bound e on each side. The reference
+    edge argument name is historical: here it is the second DEVICE's native edges. Protected reference
+    edge times are never passed to this function in phase A.
 
-    Returns a dict with status ADMITTED, or REFUSED_FIT_INFEASIBLE, or
-    REFUSED_HELD_OUT_INFEASIBLE. For ADMITTED it includes the exact feasible vertices,
-    their centroid, and the held-out feasibility flag.
+    Returns a dict with status ADMITTED, REFUSED_FIT_INFEASIBLE, or REFUSED_HELD_OUT_INFEASIBLE. For
+    ADMITTED it includes exact feasible vertices, their centroid, the base halfspaces and the
+    held-out feasibility flag.
     """
     x = [F(v) for v in device_edges]
     y = [F(v) for v in reference_edges]

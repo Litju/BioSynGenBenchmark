@@ -27,31 +27,23 @@ DATASETS = [
 
 # Package ids and the expected dataset membership (checked against the lake records).
 CASES = [
-    # key, package id, dataset, kind, consumer attempt (current, not superseded), consumer commit
+    # key, package id, dataset, kind
     ("guide_827b4359", "827b4359c72a4b01cb30eac6e8edc7767d74ff3e71ed347caa543bdb8df68c98",
-     "res524-planar-development", "PLANAR_CONSTRAINED_GUIDE", "plate2bar-6b53c71ad8f9-60a16491-dbc7623342ad",
-     "f33bd20d521bd675c8bad3881a8e66cce494bfb4a36d09ff614745e6c3587753", "60a16491"),
+     "res524-planar-development", "PLANAR_CONSTRAINED_GUIDE"),
     ("jitter_9f0b6d0a", "9f0b6d0a1237b57d5195f7db372db4e236a2e692cb53b5cccae951e29e5b9c9b",
-     "res524-planar-development", "PLANAR_CONSTRAINED_GUIDE_JITTER", "plate2bar-89dccf6390da-60a16491-fef1e86a6d6b",
-     "92eee229af48dccdb7dff328fff63ae54bd8155d001e010a5f153e6639ff9d86", "60a16491"),
+     "res524-planar-development", "PLANAR_CONSTRAINED_GUIDE_JITTER"),
     ("slack_bce24d2c", "bce24d2c4bfd046933d6f51435e0c702034054a63f47c6f46d109a3b49e8d3c6",
-     "res524-slack-negative", "PLANAR_CABLE_SLACK", "plate2bar-e2ab49caa887-60a16491-886492b11a6e",
-     "4831acd85096dcabe2950ca2557b0d4498147724b60ba74ba92752c0cfe31347", "60a16491"),
+     "res524-slack-negative", "PLANAR_CABLE_SLACK"),
     ("taut_bd2bd8c0", "bd2bd8c0561b95b7ee6654dfff93bdaa347d0dbff0e5de9cd71e91d589668cf4",
-     "res524-planar-development", "PLANAR_CABLE_TAUT", "plate2bar-cc7a01f7e847-c38474c8-c08d13597751",
-     "dd75831f524d816da0240c2f2a0cad355d91f664e5ca831dedc5908a6edb75b3", "c38474c8"),
+     "res524-planar-development", "PLANAR_CABLE_TAUT"),
     ("spatial_ea5349b7", "ea5349b737029766bcb1d3f04b73282d2c7ad1f2233b9dab0f7cacd49010a51e",
-     "res840-spatial-hold", "SPATIAL_HOLD", "plate2bar-50f80be5bc55-c38474c8-23cbecffe4e1",
-     "897f82e043b4e18c47fbe13d115c629efe631e114d65b44c58ff2f940f6b0b1c", "c38474c8"),
+     "res840-spatial-hold", "SPATIAL_HOLD"),
     ("spatial_bff17ec3", "bff17ec38dc1c049514860a879c88c800c4bde93625b5e7bed184c4b95e2abc6",
-     "res840-spatial-hold", "SPATIAL_HOLD", "plate2bar-3de9b0095750-c38474c8-114c9f420218",
-     "261744cb8d92dccdfdccfaba036a86b42dac3b9a57c4901faa7ca73d27927982", "c38474c8"),
+     "res840-spatial-hold", "SPATIAL_HOLD"),
     ("spatial_19759f46", "19759f46e6ce60f4b75e84d10a7b2fccabb830a2f339f891a16ef36d9e537d45",
-     "res840-spatial-hold", "SPATIAL_HOLD", "plate2bar-923806623961-c38474c8-27e0b33bcbc5",
-     "1fccaf4ca7ef9f6954dbfa589afd1dba187630e262cdaea9e6a899982b784ddf", "c38474c8"),
+     "res840-spatial-hold", "SPATIAL_HOLD"),
     ("release_02b17a33", "02b17a33c1cc610eb6ed2a32ce74499428831bc41573a8a1798c157e9e8c7508",
-     "res840-spatial-hold", "SPATIAL_RELEASE", "plate2bar-cc9082b68136-c38474c8-3dad43407d10",
-     "7641ccfdc8ebf7f4cec11a8b238cccd49501b3665996e54e73bfed31a4416072", "c38474c8"),
+     "res840-spatial-hold", "SPATIAL_RELEASE"),
 ]
 
 SUPERSEDED = [
@@ -113,7 +105,7 @@ def build(lake):
                          "packages": rec["packages"]})
 
     cases = []
-    for key, pid, dataset, kind, attempt, manifest_digest, commit in CASES:
+    for key, pid, dataset, kind in CASES:
         record = load_package(lake, pid)
         ds = next(d for d in datasets if d["dataset_id"] == dataset)
         if pid not in ds["packages"]:
@@ -136,30 +128,36 @@ def build(lake):
             "capture_evidence": artifact_entry(record, "DIAGNOSTICS/capture_authority.json"),
             "geometry_witness": artifact_entry(record, "DIAGNOSTICS/geometry_witness.json"),
             "slack_refusal_evidence": artifact_entry(record, "DIAGNOSTICS/slack_refusal.json"),
-            "consumer_attempt": {"attempt_id": attempt, "manifest_digest": manifest_digest,
-                                 "consumer_commit_short": commit,
-                                 "status": "CURRENT_NOT_SUPERSEDED"},
+            "consumer_attempt": "RESOLVE_FROM_FINAL_ATTEMPT_RECORD_SINGLE_HEAD",
         })
     return datasets, cases
+
+
+PROJECTION_REFUSAL_RULE = (
+    "Supported projection expected. A refusal is CORRECT_REFUSAL only if its code is in "
+    "PROJECTION_GEOMETRY_REFUSAL_CODES AND the evaluator finds slack=1 samples in the SOURCE angle.csv "
+    "slack column; otherwise FAIL.")
+PROJECTION_GEOMETRY_REFUSAL_CODES = [REFUSAL_SLACK, "LPT_CABLE_GEOMETRY_UNSUPPORTED"]
 
 
 def expectations(case):
     k = case["kind"]
     exp = {}
-    clock_a = "CLOCK_IDENT_A"
-    force_stats = ["FORCE_STATS_A"]
+    # CLOCK_IDENT_A: device-native inter-device map only. CLOCK_CONTAINMENT_B: protected true map.
     if k == "PLANAR_CONSTRAINED_GUIDE":
-        exp[clock_a] = dict(cls="A", expected="ADMITTED_BOUNDED_AND_HELD_OUT_FEASIBLE")
-        exp["CLOCK_CONTAINMENT_B"] = dict(cls="B", expected="CONTAINED_IN_B_TOTAL")
+        exp["CLOCK_IDENT_A"] = dict(cls="A", expected="ADMITTED_BOUNDED_AND_HELD_OUT_FEASIBLE")
+        exp["CLOCK_CONTAINMENT_B"] = dict(cls="B", expected="TRUE_MAP_ERROR_CONTAINED_IN_B_TOTAL")
         exp["FORCE_SAMPLE_IDENTITY_A"] = dict(cls="A", expected="EXACT_SOURCE_VALUES")
         exp["FORCE_STATS_A"] = dict(cls="A", expected="WITHIN_A_TOLERANCE")
         exp["GUIDE_ATTACHMENT_DISPLACEMENT_A"] = dict(cls="A", expected="WITHIN_A_TOLERANCE")
         exp["LPT_SAMPLE_IDENTITY_A"] = dict(cls="A", expected="EXACT_SOURCE_VALUES")
-        exp["EVENT_BRACKET_B"] = dict(cls="B", expected="NOT_EMITTED_OR_CONTAINED_IN_BRACKET")
+        exp["EVENT_BRACKET_B"] = dict(cls="B", expected="NOT_EMITTED_OR_CONTAINED_IN_BRACKET",
+                                      reference_keys=["events.mathematical_motion_start_s", "events.bottom_s",
+                                                      "events.motion_end_s"])
         exp["ANALYTICAL_MECHANICS"] = dict(cls="B", expected="TYPED_REFUSAL_OR_ADMITTED_EVIDENCE")
         exp["REFUSAL_CODE_MATCH_B"] = dict(cls="B", expected="NO_REFUSAL_REQUIRED")
     elif k == "PLANAR_CONSTRAINED_GUIDE_JITTER":
-        exp[clock_a] = dict(cls="A", expected="RECOMPUTE_ONLY_NO_COUPLED_MAP_EMITTED")
+        exp["CLOCK_IDENT_A"] = dict(cls="A", expected="RECOMPUTE_ONLY_NO_COUPLED_MAP_EMITTED")
         exp["CLOCK_CONTAINMENT_B"] = dict(cls="B", expected="NOT_APPLICABLE_REFUSED")
         exp["REFUSAL_CODE_MATCH_B"] = dict(cls="B", expected=f"REFUSED_WITH:{REFUSAL_JITTER}")
         exp["FORCE_SAMPLE_IDENTITY_A"] = dict(cls="A", expected="EXACT_SOURCE_VALUES")
@@ -167,48 +165,58 @@ def expectations(case):
         exp["LPT_SAMPLE_IDENTITY_A"] = dict(cls="A", expected="EXACT_SOURCE_VALUES")
         exp["EVENT_BRACKET_B"] = dict(cls="B", expected="NOT_EMITTED")
     elif k == "PLANAR_CABLE_SLACK":
-        exp[clock_a] = dict(cls="A", expected="ADMITTED_BOUNDED_AND_HELD_OUT_FEASIBLE")
-        exp["CLOCK_CONTAINMENT_B"] = dict(cls="B", expected="CONTAINED_IN_B_TOTAL")
+        exp["CLOCK_IDENT_A"] = dict(cls="A", expected="ADMITTED_BOUNDED_AND_HELD_OUT_FEASIBLE")
+        exp["CLOCK_CONTAINMENT_B"] = dict(cls="B", expected="TRUE_MAP_ERROR_CONTAINED_IN_B_TOTAL")
         exp["FORCE_SAMPLE_IDENTITY_A"] = dict(cls="A", expected="EXACT_SOURCE_VALUES")
         exp["FORCE_STATS_A"] = dict(cls="A", expected="WITHIN_A_TOLERANCE")
         exp["LPT_SAMPLE_IDENTITY_A"] = dict(cls="A", expected="EXACT_SOURCE_VALUES")
-        exp["CABLE_DZ_NOMINAL_A"] = dict(cls="A", expected=f"REFUSED_WHOLE_RECORD:{REFUSAL_SLACK}")
-        exp["CABLE_INTERVAL_SOUND_A"] = dict(cls="A", expected=f"REFUSED_WHOLE_RECORD:{REFUSAL_SLACK}")
-        exp["CABLE_CONTAINMENT_B"] = dict(cls="B", expected=f"REFUSED_WHOLE_RECORD:{REFUSAL_SLACK}")
+        exp["CABLE_PROJECTION_WHOLE_RECORD"] = dict(
+            cls="A", expected=f"WHOLE_RECORD_REFUSAL:{REFUSAL_SLACK}", slack_required=True,
+            rule="Whole-record refusal required. No partial vertical may be emitted. Refusal code must equal "
+                 f"{REFUSAL_SLACK} and SOURCE angle.csv must contain slack=1 samples.")
         exp["REFUSAL_CODE_MATCH_B"] = dict(cls="B", expected=f"REFUSED_WITH:{REFUSAL_SLACK}")
     elif k == "PLANAR_CABLE_TAUT":
-        exp[clock_a] = dict(cls="A", expected="ADMITTED_BOUNDED_AND_HELD_OUT_FEASIBLE")
-        exp["CLOCK_CONTAINMENT_B"] = dict(cls="B", expected="CONTAINED_IN_B_TOTAL")
+        exp["CLOCK_IDENT_A"] = dict(cls="A", expected="ADMITTED_BOUNDED_AND_HELD_OUT_FEASIBLE")
+        exp["CLOCK_CONTAINMENT_B"] = dict(cls="B", expected="TRUE_MAP_ERROR_CONTAINED_IN_B_TOTAL")
         exp["FORCE_SAMPLE_IDENTITY_A"] = dict(cls="A", expected="EXACT_SOURCE_VALUES")
         exp["FORCE_STATS_A"] = dict(cls="A", expected="WITHIN_A_TOLERANCE")
         exp["LPT_SAMPLE_IDENTITY_A"] = dict(cls="A", expected="EXACT_SOURCE_VALUES")
-        exp["CABLE_DZ_NOMINAL_A"] = dict(cls="A", expected="WITHIN_A_TOLERANCE_ALL_SAMPLES")
-        exp["CABLE_INTERVAL_SOUND_A"] = dict(cls="A", expected="INTERVAL_SUPERSET_OF_EXACT_MODEL_INTERVAL")
-        exp["CABLE_CONTAINMENT_B"] = dict(cls="B", expected="CONTAINED_ALL_SAMPLES")
+        exp["CABLE_DZ_NOMINAL_A"] = dict(cls="A", expected="SUPPORTED_PROJECTION_WITHIN_A_TOLERANCE",
+                                         refusal_rule=PROJECTION_REFUSAL_RULE)
+        exp["CABLE_INTERVAL_SOUND_A"] = dict(cls="A", expected="INTERVAL_SUPERSET_OF_EXACT_MODEL_INTERVAL",
+                                             refusal_rule=PROJECTION_REFUSAL_RULE)
+        exp["CABLE_CONTAINMENT_B"] = dict(cls="B", expected="CONTAINED_ALL_SAMPLES",
+                                          refusal_rule=PROJECTION_REFUSAL_RULE)
         exp["COM_3D_POWER"] = dict(cls="B", expected="TYPED_REFUSAL")
         exp["REFUSAL_CODE_MATCH_B"] = dict(cls="B", expected="NO_REFUSAL_REQUIRED")
     elif k == "SPATIAL_HOLD":
-        exp[clock_a] = dict(cls="A", expected="ADMITTED_BOUNDED_AND_HELD_OUT_FEASIBLE")
-        exp["CLOCK_CONTAINMENT_B"] = dict(cls="B", expected="CONTAINED_IN_B_TOTAL")
+        exp["CLOCK_IDENT_A"] = dict(cls="A", expected="ADMITTED_BOUNDED_AND_HELD_OUT_FEASIBLE")
+        exp["CLOCK_CONTAINMENT_B"] = dict(cls="B", expected="TRUE_MAP_ERROR_CONTAINED_IN_B_TOTAL")
         exp["FORCE_SAMPLE_IDENTITY_A"] = dict(cls="A", expected="EXACT_SOURCE_VALUES")
         exp["FORCE_STATS_A"] = dict(cls="A", expected="WITHIN_A_TOLERANCE")
         exp["FORCE_STATS_B_MODEL"] = dict(cls="B", expected="WITHIN_STATISTICAL_TOLERANCE")
         exp["LPT_SAMPLE_IDENTITY_A"] = dict(cls="A", expected="EXACT_SOURCE_VALUES")
-        exp["CABLE_DZ_NOMINAL_A"] = dict(cls="A", expected="WITHIN_A_TOLERANCE_ALL_SAMPLES")
-        exp["CABLE_INTERVAL_SOUND_A"] = dict(cls="A", expected="INTERVAL_SUPERSET_OF_EXACT_MODEL_INTERVAL")
-        exp["CABLE_CONTAINMENT_B"] = dict(cls="B", expected="CONTAINED_ALL_SAMPLES")
+        exp["CABLE_DZ_NOMINAL_A"] = dict(cls="A", expected="SUPPORTED_PROJECTION_WITHIN_A_TOLERANCE",
+                                         refusal_rule=PROJECTION_REFUSAL_RULE)
+        exp["CABLE_INTERVAL_SOUND_A"] = dict(cls="A", expected="INTERVAL_SUPERSET_OF_EXACT_MODEL_INTERVAL",
+                                             refusal_rule=PROJECTION_REFUSAL_RULE)
+        exp["CABLE_CONTAINMENT_B"] = dict(cls="B", expected="CONTAINED_ALL_SAMPLES",
+                                          refusal_rule=PROJECTION_REFUSAL_RULE)
         exp["REFUSAL_CODE_MATCH_B"] = dict(cls="B", expected="NO_REFUSAL_REQUIRED")
     elif k == "SPATIAL_RELEASE":
-        window = "PRE_RELEASE_WINDOW"
-        exp[clock_a] = dict(cls="A", expected="ADMITTED_BOUNDED_AND_HELD_OUT_FEASIBLE", window=window)
-        exp["CLOCK_CONTAINMENT_B"] = dict(cls="B", expected="CONTAINED_IN_B_TOTAL", window=window)
+        window = "PRE_RELEASE_WINDOW_PROTECTED"
+        exp["CLOCK_IDENT_A"] = dict(cls="A", expected="ADMITTED_BOUNDED_AND_HELD_OUT_FEASIBLE")
+        exp["CLOCK_CONTAINMENT_B"] = dict(cls="B", expected="TRUE_MAP_ERROR_CONTAINED_IN_B_TOTAL", window=window)
         exp["FORCE_SAMPLE_IDENTITY_A"] = dict(cls="A", expected="EXACT_SOURCE_VALUES")
         exp["FORCE_STATS_A"] = dict(cls="A", expected="WITHIN_A_TOLERANCE", window=window)
         exp["FORCE_STATS_B_MODEL"] = dict(cls="B", expected="WITHIN_STATISTICAL_TOLERANCE", window=window)
         exp["LPT_SAMPLE_IDENTITY_A"] = dict(cls="A", expected="EXACT_SOURCE_VALUES")
-        exp["CABLE_DZ_NOMINAL_A"] = dict(cls="A", expected="WITHIN_A_TOLERANCE_ALL_SAMPLES", window=window)
-        exp["CABLE_INTERVAL_SOUND_A"] = dict(cls="A", expected="INTERVAL_SUPERSET_OF_EXACT_MODEL_INTERVAL", window=window)
-        exp["CABLE_CONTAINMENT_B"] = dict(cls="B", expected="CONTAINED_ALL_SAMPLES", window=window)
+        exp["CABLE_DZ_NOMINAL_A"] = dict(cls="A", expected="SUPPORTED_PROJECTION_WITHIN_A_TOLERANCE",
+                                         window=window, refusal_rule=PROJECTION_REFUSAL_RULE)
+        exp["CABLE_INTERVAL_SOUND_A"] = dict(cls="A", expected="INTERVAL_SUPERSET_OF_EXACT_MODEL_INTERVAL",
+                                             window=window, refusal_rule=PROJECTION_REFUSAL_RULE)
+        exp["CABLE_CONTAINMENT_B"] = dict(cls="B", expected="CONTAINED_ALL_SAMPLES", window=window,
+                                          refusal_rule=PROJECTION_REFUSAL_RULE)
         exp["POST_RELEASE_MECHANICS"] = dict(cls="B", expected="TYPED_REFUSAL")
         exp["REFUSAL_CODE_MATCH_B"] = dict(cls="B", expected="NO_REFUSAL_REQUIRED_FOR_PRE_RELEASE")
     else:
@@ -239,6 +247,10 @@ def main(argv=None):
         "producer": {"repository": "BioSynGenBenchmark", "revision": PRODUCER_REVISION,
                      "evaluator_branch": "claude/res908-evaluator"},
         "consumer": {"repository": "plate2bar-instrument", "result_access": "NOT_OPENED_IN_PREP",
+                     "binding_rule": ("Evaluate only the final attempt records whose consumer revision, native build "
+                                      "identity and attempt id are recorded in each record. All 8 packages must share one "
+                                      "integrated consumer head and one native build identity. Mixed revisions are REFUSED "
+                                      "(no evaluation). Attempts from earlier revisions are not evaluated."),
                      "superseded_attempts_excluded": [
                          {"package_prefix": p, "attempt_id": a, "manifest_digest": d} for p, a, d in SUPERSEDED]},
         "lake": {"root_label": "lake-root", "dataset_record_rule": "sha256 of the dataset record file bytes",
@@ -306,7 +318,7 @@ def main(argv=None):
                                "derivation": "v_i is the protected attachment height relative to the protected height at the first sample, using linear interpolation between protected solver frames. Interpolation error between frames is a stated model assumption, not absorbed into the interval."},
             "T_B_FORCE_MEAN": {"applies_to": "B FORCE_STATS_B_MODEL mean",
                                "formula": "|mean_obs - mean_model| <= 4*sigma/sqrt(f*n) + step/2, sigma = 0.15 N, step = 0.152587890625 N, f = 2*fc/fs = 0.2",
-                               "derivation": "STATISTICAL 4-sigma acceptance threshold, not a deterministic bound. Output noise is independent per sample in the declared model, so f is conservative (brief requirement), giving sigma_eff = sigma/sqrt(f); quantization error per sample <= step/2 is deterministic."},
+                               "derivation": "STATISTICAL 4-sigma acceptance threshold, not a deterministic bound. LEAD DECISION: f = 2*fc/fs = 0.2 (n_eff = 0.2 n) is kept as the conservative choice. Reason: the declared producer noise is independent per sample (f would be 1), so 0.2 inflates sigma by sqrt(5) and avoids false FAILs from modelling slack. Quantization error per sample <= step/2 is deterministic."},
             "T_B_FORCE_PEAK": {"applies_to": "B FORCE_STATS_B_MODEL peak",
                                "formula": "|peak_obs - peak_model| <= sigma_eff*z_n + step/2, z_n = Phi^-1(1 - 0.0005/n)",
                                "derivation": "STATISTICAL: |max(m+e) - max(m)| <= max_i|e_i| + quant; a Gaussian tail bound at total per-window failure probability 1e-3."},
@@ -322,49 +334,70 @@ def main(argv=None):
         "cases": cases,
         "windows": {
             "W_FULL": "all SOURCE sample indices in the stream (no truncation)",
-            "W_CLOCK": "sample indices whose A-mapped physical time lies in [max(first_i)+e, min(last_i)-e] over both streams, e = capture_error_bound_s",
-            "W_PRE_RELEASE": "sample indices whose A-mapped physical time is <= 0.999 s; release at 1.0 s taken from the acquisition_id suffix finger_release_at_1s (public identifier)",
+            "W_PRE_RELEASE": ("release quantities (release_02b17a33) use the pre-release window. Its physical-time boundary "
+                              "needs the protected clock map, so A-phase release window quantities are BLOCKED_PROTECTED_WINDOW and "
+                              "the window is evaluated in the B phase with the protected physical times, boundary 1.0 s "
+                              "(scheduled release from the public acquisition id finger_release_at_1s)."),
         },
         "clock_a": {
-            "inputs": {"device_native_edges": "DIAGNOSTICS/capture_authority.json devices.{force,lpt}.edge_native_times_s",
-                       "reference_edges": "DIAGNOSTICS/capture_authority.json reference_edge_times_s",
-                       "edge_indices": "fit_edge_indices, held_out_edge_indices from the same file",
-                       "bound": "capture_error_bound_s from the same file"},
-            "OPEN_DECISION_D1": ("reference_edge_times_s is in the same file as device-native edges. Prep did not open "
-                                 "that file. Lead must classify reference edges as source-visible (A-clock runs) or protected "
-                                 "(A-clock limited to native-only consistency). Until decided, the evaluator refuses A-clock."),
-            "algorithm": ("Feasible polygon of (alpha, beta) for y = alpha + beta x: fit-edge halfspaces "
-                          "alpha + beta(x_i - e) <= y_i + e and alpha + beta(x_i + e) >= y_i - e for fit edges, "
+            "inputs": {
+                "device_native_edges": "DIAGNOSTICS/capture_authority.json devices.force.edge_native_times_s and devices.lpt.edge_native_times_s ONLY",
+                "bound": "capture_error_bound_s, contract_id, mechanism, capture_accuracy_status, fit_edge_indices, held_out_edge_indices",
+                "reference_edge_times_s": "PROTECTED. Never read in phase A. Used only by the B-phase protected clock check.",
+                "loader": ("evaluate.extract_capture_device_view: key-allowlist loader. Parses the file, returns only the allowlisted "
+                           "keys, and discards everything else. A test asserts that no reference_* key is returned.")},
+            "identification": ("Inter-device map: both devices observed the same four external pulse edges, so the affine map "
+                               "y = alpha + beta*x from force-native edges x to lpt-native edges y is identifiable from device edges "
+                               "alone. Fit edges 0 and 3, held-out edges 1 and 2, each edge within capture_error_bound_s on both sides."),
+            "algorithm": ("Feasible polygon of (alpha, beta): fit-edge halfspaces "
+                          "alpha + beta(x_i - e) <= y_i + e and alpha + beta(x_i + e) >= y_i - e, "
                           "beta in [(1-p)/(1+p), (1+p)/(1-p)] with p = 1e-3, |alpha| <= 3600(1+beta_max). "
-                          "Vertices by pairwise line intersections in exact rationals. Held-out edges admitted only if "
-                          "the same halfspaces for held-out edges leave a feasible vertex jointly. "
-                          "B_fit(x) = max over vertices |Delta alpha + Delta beta x| about the vertex centroid."),
+                          "Vertices by pairwise line intersections in exact rationals. Held-out edges admitted only if the "
+                          "joint halfspaces keep a feasible vertex. Envelope about the vertex centroid."),
             "consumer_checks": ["consumer alpha,beta inside base polygon within slack",
-                                "consumer B_total(x) >= envelope about consumer centre - slack over window",
-                                "consumer refuses if joint feasibility fails"]},
+                                "consumer B_total(x) >= envelope about its own centre - slack over the window",
+                                "consumer refuses if the independent identification refuses (held-out or fit infeasible)",
+                                "jitter case: a consumer coupled map is a FAIL"]},
         "bounded_mechanics_rule": ("Analytical apparatus mechanics (guide, planar) are scored only if the consumer result "
                                    "admits mass, support and initial conditions with evidence. SOURCE manifests declare none "
                                    "(checked: no mass, inertia, support or initial-condition keys). Otherwise a typed refusal "
                                    "passes and any emitted mechanics claim fails."),
         "events_rule": ("Candidate events are compared only if the consumer emits brackets. Absent brackets record NOT_EMITTED "
-                        "(neither PASS nor FAIL). Reference instants: TRUTH analytical events for the guide only "
-                        "(field names as read by the producer code: events.mathematical_motion_start_s, events.bottom_s; "
-                        "a motion-end field is NOT confirmed and must be confirmed before B-phase)."),
+                        "(neither PASS nor FAIL). Reference instants (guide only, writer biosyngen/i2/paired_export.py:115): "
+                        "events.mathematical_motion_start_s, events.bottom_s, events.motion_end_s."),
+        "projection_refusal_rule": PROJECTION_REFUSAL_RULE,
+        "projection_geometry_refusal_codes": PROJECTION_GEOMETRY_REFUSAL_CODES,
         "protected_inputs": {
-            "note": "names learned from producer code only; no protected file was opened in prep",
-            "planar_reference": {"path": "TRUTH/<case>/reference.json (producer compare_paired_reference.py)",
-                                 "keys": ["physics_times_s", "attachment_vertical_m or bar_vertical_m", "lpt_true_sample_times_s",
-                                          "clocks.{force,lpt}.{offset_s,drift_ppm}", "events.mathematical_motion_start_s",
-                                          "events.bottom_s", "world_kind", "source_manifest_sha256"],
-                                 "confirm_before_B": ["force true sample times key name", "motion end key name"]},
-            "spatial_reference": {"path": "TRUTH/<case>/reference.json.gz with checksums.sha256 (verify_spatial_hold_observations.py)",
-                                  "keys": ["force_true_times_s", "lpt_true_times_s", "frames (t, contacts, bar_frame, floor contacts)", "controls.release_at_s", "source_manifest_sha256"]},
+            "note": ("Key names derived from producer writer code, not from any truth file. Fields marked "
+                     "resolve_at_protected_phase_from_code have no writer confirmation and must be read from code at the protected phase."),
+            "planar_reference": {
+                "path": "TRUTH/<case>/reference.json (writer biosyngen/i2/paired_export.py:318-325)",
+                "keys": {
+                    "physics_times_s": "writer paired_export.py:322",
+                    "attachment_vertical_m": "writer paired_export.py:116 (guide) and :162 (cable); bar_vertical_m has no writer and is not used",
+                    "lpt_true_sample_times_s": "writer paired_export.py:322",
+                    "force_true_sample_times_s": "writer paired_export.py:323",
+                    "clocks.force / clocks.lpt": "writer paired_export.py:254 and :324 (fields sample_period_s, offset_s, drift_ppm, jitter_sd_s)",
+                    "events.mathematical_motion_start_s / events.bottom_s / events.motion_end_s": "writer paired_export.py:115 (guide only)",
+                    "world_kind": "writer paired_export.py:113 and :161",
+                    "termination, source_manifest_sha256": "writer paired_export.py:325",
+                    "frames[].t and frames[].bar_frame": "resolve_at_protected_phase_from_code (not confirmed by a planar writer)"}},
+            "spatial_reference": {
+                "path": "TRUTH/<case>/reference.json.gz + checksums.sha256 (writer scripts/export_spatial_hold_observations.py:116-127)",
+                "keys": {
+                    "force_true_times_s": "writer export_spatial_hold_observations.py:117",
+                    "lpt_true_times_s": "writer export_spatial_hold_observations.py:117",
+                    "controls.release_at_s": "writer export_spatial_hold_observations.py:120 and :63",
+                    "source_manifest_sha256": "writer export_spatial_hold_observations.py:116",
+                    "frames[].t": "resolve_at_protected_phase_from_code (verifier reads it; writer frame construction not traced)",
+                    "frames[].contacts and frames[].bar_frame": "writers biosyngen/spatial/receiving_grasp_v2.py:397,415 (bar_frame); contacts from the solver frame"}},
             "evaluator_zone": "protected reference digests and protected catalogs belong to the evaluator zone (lake README)"},
         "report_metrics": ["max_abs_error", "signed_bias", "rmse_trajectory", "interval_containment_fraction",
                            "interval_width_min_median_max", "clock_window_coverage", "expected_vs_observed_refusal_code_equality",
                            "not_emitted_counts", "status_counts_per_class"],
         "status_vocabulary": ["PASS", "FAIL", "NOT_EMITTED", "REFUSED_AS_EXPECTED", "REFUSED_UNEXPECTED",
-                              "NOT_APPLICABLE", "NOT_IMPLEMENTED", "NOT_PERFORMED", "BLOCKED_OPEN_DECISION"],
+                              "NOT_APPLICABLE", "NOT_IMPLEMENTED", "NOT_PERFORMED", "BLOCKED_OPEN_DECISION",
+                              "BLOCKED_PROTECTED_WINDOW", "REFUSED_MIXED_CONSUMER_REVISION", "CORRECT_REFUSAL"],
     }
     spec["spec_sha256"] = spec_hash(spec)
     out = args.out_dir

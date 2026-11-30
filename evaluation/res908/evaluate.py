@@ -1,11 +1,12 @@
 """RES-908 evaluator skeleton.
 
 Phase A (observation domain, comparison class A): consumer output against independent
-references computed from authorized SOURCE observations. Never reads TRUTH.
+references computed from authorized SOURCE observations and device-native capture edges.
+Never reads protected reference values or TRUTH.
 
 Phase B (manufactured reference conformance, comparison class B): consumer output against
-protected TRUTH. Refused unless environment RES908_PROTECTED_PHASE=1 AND the spec's in-file
-spec_sha256 equals the committed spec-v1.sha256 AND the caller passes the same expected hash.
+protected TRUTH. Refused unless environment RES908_PROTECTED_PHASE=1 AND the caller's expected
+spec hash equals the spec's in-file spec_sha256 AND spec-v1.sha256 matches.
 
 Class C (empirical validation) is NOT_PERFORMED and has no entry point.
 
@@ -15,6 +16,7 @@ every method raises NotImplementedError, so unimplemented quantities report NOT_
 
 import csv
 import hashlib
+from fractions import Fraction as F
 import io
 import json
 import os
@@ -27,13 +29,28 @@ SPEC_PATH = HERE / "spec-v1.json"
 HASH_PATH = HERE / "spec-v1.sha256"
 PHASE_ENV = "RES908_PROTECTED_PHASE"
 
+REFUSAL_JITTER = "UNBOUNDED_SAMPLE_JITTER_DECLARED"
+REFUSAL_SLACK = "SLACK_CABLE_VERTICAL_RECONSTRUCTION_REFUSED"
+PROJECTION_GEOMETRY_CODES = frozenset({REFUSAL_SLACK, "LPT_CABLE_GEOMETRY_UNSUPPORTED"})
+CAPTURE_CONTRACT = "BSMB-FOUR-EDGE-CAPTURE-1.0"
+CAPTURE_MECHANISM = "SIMULATED_EXTERNAL_HARDWARE_CAPTURE"
+
+# Phase-A allowlist for the capture authority file. reference_* keys are protected and never returned.
+CAPTURE_TOP_KEYS = ("capture_error_bound_s", "contract_id", "mechanism", "capture_accuracy_status",
+                    "fit_edge_indices", "held_out_edge_indices")
+CAPTURE_DEVICE_KEYS = ("force", "lpt")
+
 
 class SpecIntegrityError(RuntimeError):
-    """The spec file does not match its canonical hash or the committed hash file."""
+    """The spec file does not match its canonical hash, the committed hash file, or a SOURCE digest."""
 
 
 class ProtectedPhaseRefused(PermissionError):
     """The B phase was requested without the flag or with a mismatched spec hash."""
+
+
+class ConsumerRevisionMixed(RuntimeError):
+    """Final attempts do not share one integrated consumer head and native build."""
 
 
 def canonical_bytes(obj):
@@ -62,7 +79,7 @@ def source_object_path(lake_root, sha256):
 
 
 def load_source_bytes(lake_root, entry):
-    """Read a SOURCE artifact pinned by the spec, verifying its digest and byte length."""
+    """Read a SOURCE or DIAGNOSTICS artifact pinned by the spec, verifying digest and byte length."""
     try:
         data = source_object_path(lake_root, entry["sha256"]).read_bytes()
     except FileNotFoundError as exc:
@@ -74,20 +91,42 @@ def load_source_bytes(lake_root, entry):
 
 def load_source_csv(lake_root, entry):
     rows = list(csv.DictReader(io.StringIO(load_source_bytes(lake_root, entry).decode("utf-8"), newline="")))
-    columns = {}
-    for name in rows[0]:
-        columns[name] = [row[name] for row in rows]
-    return {name: ([int(v) for v in values] if name == "sample_index" else
-                   [v == "1" or v == "True" for v in values] if name == "slack" else
-                   [float(v) for v in values]) for name, values in columns.items()}
+    columns = {name: [row[name] for row in rows] for name in rows[0]}
+    parsed = {}
+    for name, values in columns.items():
+        if name == "sample_index":
+            parsed[name] = [int(v) for v in values]
+        elif name == "slack":
+            parsed[name] = [v == "1" for v in values]
+        else:
+            parsed[name] = [float(v) for v in values]
+    return parsed
 
 
 def load_source_manifest(lake_root, entry):
     return json.loads(load_source_bytes(lake_root, entry).decode("utf-8"))
 
 
+def extract_capture_device_view(raw):
+    """Key-allowlist view of a capture authority file (bytes). Returns only allowlisted keys.
+
+    The parsed document is discarded after extraction. Nothing named reference_* is returned.
+    """
+    doc = json.loads(raw.decode("utf-8"))
+    view = {key: doc[key] for key in CAPTURE_TOP_KEYS if key in doc}
+    devices = doc.get("devices", {})
+    view["devices"] = {name: {"edge_native_times_s": list(devices[name]["edge_native_times_s"])}
+                       for name in CAPTURE_DEVICE_KEYS if name in devices}
+    return view
+
+
+def load_capture_device_view(lake_root, entry):
+    """Phase-A loader for DIAGNOSTICS/capture_authority.json via the pinned digest and the allowlist."""
+    return extract_capture_device_view(load_source_bytes(lake_root, entry))
+
+
 def _cable_parameters(manifest):
-    """Encoder quantum and angle uncertainty declared by the SOURCE manifest (never truth)."""
+    """Encoder quantum and angle uncertainty declared by the SOURCE manifest (never protected)."""
     if "lpt" in manifest and "encoder_resolution_m" in manifest["lpt"]:
         lpt = manifest["lpt"]
         model = lpt["inclination_model"]
@@ -97,11 +136,43 @@ def _cable_parameters(manifest):
     return derived["length_resolution_m"], model["error_bound_rad"] + model["resolution_rad"] / 2
 
 
-class ConsumerResultAdapter:
-    """Interface to consumer result bundles. Method bodies are NotImplementedError until the format is fixed.
+def classify_projection(refusal_code, slack_count):
+    """Lead rule: a refusal is CORRECT_REFUSAL only for a geometry/slack code AND observed slack samples."""
+    if refusal_code in PROJECTION_GEOMETRY_CODES and slack_count > 0:
+        return "CORRECT_REFUSAL"
+    return "FAIL"
 
-    Every sample list is aligned to SOURCE sample order and must have the SOURCE length.
+
+def check_single_head(records, package_ids):
+    """Consumer binding. records: one dict per final attempt with package_id, consumer_revision, native_build, attempt_id.
+
+    Returns SINGLE_INTEGRATED_HEAD with the shared revision, or raises ConsumerRevisionMixed.
+    All package ids must be present exactly once and no old attempt may be mixed in.
     """
+    by_package = {}
+    for record in records:
+        if record["package_id"] in by_package:
+            raise ConsumerRevisionMixed("duplicate final attempt for a package")
+        by_package[record["package_id"]] = record
+    if set(by_package) != set(package_ids):
+        raise ConsumerRevisionMixed("final attempts do not cover exactly the 8 packages")
+    revisions = {r["consumer_revision"] for r in by_package.values()}
+    builds = {r["native_build"] for r in by_package.values()}
+    if len(revisions) != 1 or len(builds) != 1:
+        raise ConsumerRevisionMixed("mixed consumer revisions or native builds")
+    return {"status": "SINGLE_INTEGRATED_HEAD", "consumer_revision": revisions.pop(), "native_build": builds.pop()}
+
+
+class ConsumerResultAdapter:
+    """Interface to consumer result bundles. Method bodies raise NotImplementedError until the format is fixed.
+
+    Sample lists are aligned to SOURCE sample order and must have the SOURCE length.
+    cable_* methods return either the list or {"refusal": code} for a typed refusal.
+    """
+
+    def final_attempt_records(self):
+        """Return one dict per final attempt: package_id, consumer_revision, native_build, attempt_id."""
+        raise NotImplementedError("consumer result format not fixed")
 
     def force_samples(self, case_key):
         """Return {'force_left_N': [...], 'force_right_N': [...]} as emitted sample values."""
@@ -115,16 +186,16 @@ class ConsumerResultAdapter:
         """Return {'left'|'right'|'total': {'mean','peak','integral'}} on the full window, native timebase."""
         raise NotImplementedError("consumer result format not fixed")
 
+    def clock_identification(self, case_key):
+        """Return {'status': 'ADMITTED' or a refusal code, 'alpha_s', 'beta', 'B_total_s'} for the device map."""
+        raise NotImplementedError("consumer result format not fixed")
+
     def cable_nominal(self, case_key):
-        """Return the list of nominal vertical displacements dz_i (m) for the full window."""
+        """Return the list of nominal vertical displacements dz_i (m) for the full window, or {'refusal': code}."""
         raise NotImplementedError("consumer result format not fixed")
 
     def cable_intervals(self, case_key):
-        """Return the list of (lower_m, upper_m) for the full window."""
-        raise NotImplementedError("consumer result format not fixed")
-
-    def clock_identification(self, case_key):
-        """Return {'alpha_s','beta','B_total_s', 'status'} or the refusal code, plus the window used."""
+        """Return the list of (lower_m, upper_m) for the full window, or {'refusal': code}."""
         raise NotImplementedError("consumer result format not fixed")
 
     def refusal_codes(self, case_key):
@@ -162,8 +233,7 @@ def _compare_lpt_samples(case_key, adapter, source):
 
 def _compare_force_stats(case_key, adapter, source):
     window = range(len(source["force_left_N"]))
-    times = source["time_s"]
-    reference = R.force_statistics(times, source["force_left_N"], source["force_right_N"], window)
+    reference = R.force_statistics(source["time_s"], source["force_left_N"], source["force_right_N"], window)
     try:
         got = adapter.force_statistics(case_key)
     except NotImplementedError:
@@ -177,17 +247,66 @@ def _compare_force_stats(case_key, adapter, source):
     return _row("FORCE_STATS_A", "FAIL" if failed else "PASS", detail=detail)
 
 
-def _compare_cable(case_key, adapter, manifest, angle):
-    quantum, theta_err = _cable_parameters(manifest)
+def _compare_clock(case_key, adapter, view, expect_no_map):
+    """A-phase clock: independent inter-device identification from device-native edges only."""
+    try:
+        got = adapter.clock_identification(case_key)
+    except NotImplementedError:
+        return _row("CLOCK_IDENT_A", "NOT_IMPLEMENTED")
+    if view.get("contract_id") != CAPTURE_CONTRACT or view.get("mechanism") != CAPTURE_MECHANISM:
+        return _row("CLOCK_IDENT_A", "FAIL", reason="capture contract or mechanism mismatch")
+    if list(view["fit_edge_indices"]) != list(R.FIT_EDGES) or list(view["held_out_edge_indices"]) != list(R.HELD_OUT_EDGES):
+        return _row("CLOCK_IDENT_A", "FAIL", reason="edge index convention mismatch")
+    force_x = view["devices"]["force"]["edge_native_times_s"]
+    lpt_y = view["devices"]["lpt"]["edge_native_times_s"]
+    ident = R.affine_identification(force_x, lpt_y, view["capture_error_bound_s"])
+    if expect_no_map:
+        status = "PASS" if got.get("status") != "ADMITTED" else "FAIL"
+        return _row("CLOCK_IDENT_A", status, independent=ident["status"], reason="coupled map must not be emitted")
+    if ident["status"] != "ADMITTED":
+        status = "PASS" if got.get("status") != "ADMITTED" else "FAIL"
+        return _row("CLOCK_IDENT_A", status, independent=ident["status"])
+    if got.get("status") != "ADMITTED":
+        return _row("CLOCK_IDENT_A", "FAIL", independent="ADMITTED", consumer=got.get("status"))
+    slack = 16 * R.U * max(F(1), max(abs(F(v)) for v in force_x + lpt_y))
+    alpha, beta = got["alpha_s"], got["beta"]
+    member = R.affine_membership(ident, alpha, beta, slack)
+    env_ok = all(float(got["B_total_s"]) >= float(R.clock_envelope(ident, F(x), centre=(alpha, beta))) - float(slack)
+                 for x in (min(force_x), max(force_x)))
+    return _row("CLOCK_IDENT_A", "PASS" if member and env_ok else "FAIL", independent="ADMITTED",
+                membership=member, envelope_ok=env_ok)
+
+
+def _cable_rows(case_key, adapter, manifest, angle, whole_record_refusal):
+    slack_count = sum(angle["slack"])
     readings, thetas = angle["encoder_length_m"], angle["inclination_rad"]
-    if any(angle["slack"]):
-        return [_row("CABLE_DZ_NOMINAL_A", "NOT_APPLICABLE_SLACK_SAMPLES"),
-                _row("CABLE_INTERVAL_SOUND_A", "NOT_APPLICABLE_SLACK_SAMPLES")]
+    if whole_record_refusal:
+        try:
+            result = adapter.cable_intervals(case_key)
+        except NotImplementedError:
+            return [_row("CABLE_PROJECTION_WHOLE_RECORD", "NOT_IMPLEMENTED")]
+        if isinstance(result, dict) and "refusal" in result:
+            ok = result["refusal"] == REFUSAL_SLACK and slack_count > 0
+            return [_row("CABLE_PROJECTION_WHOLE_RECORD", "CORRECT_REFUSAL" if ok else "FAIL",
+                         code=result["refusal"], slack_count=slack_count)]
+        return [_row("CABLE_PROJECTION_WHOLE_RECORD", "FAIL", reason="no whole-record refusal emitted",
+                     slack_count=slack_count)]
+    if slack_count:
+        return [_row("CABLE_DZ_NOMINAL_A", "FAIL", reason="slack samples present in supported projection record",
+                     slack_count=slack_count),
+                _row("CABLE_INTERVAL_SOUND_A", "FAIL", reason="slack samples present", slack_count=slack_count)]
+    quantum, theta_err = _cable_parameters(manifest)
     try:
         nominal = adapter.cable_nominal(case_key)
         intervals = adapter.cable_intervals(case_key)
     except NotImplementedError:
         return [_row("CABLE_DZ_NOMINAL_A", "NOT_IMPLEMENTED"), _row("CABLE_INTERVAL_SOUND_A", "NOT_IMPLEMENTED")]
+    refused = [r for r in (nominal, intervals) if isinstance(r, dict) and "refusal" in r]
+    if refused:
+        code = refused[0]["refusal"]
+        status = classify_projection(code, slack_count)
+        return [_row("CABLE_DZ_NOMINAL_A", status, code=code, slack_count=slack_count),
+                _row("CABLE_INTERVAL_SOUND_A", status, code=code, slack_count=slack_count)]
     nominal_ok, interval_ok = True, True
     for i in range(len(readings)):
         ref = R.cable_nominal_displacement(readings[i], thetas[i], readings[0], thetas[0])
@@ -202,39 +321,6 @@ def _compare_cable(case_key, adapter, manifest, angle):
             _row("CABLE_INTERVAL_SOUND_A", "PASS" if interval_ok else "FAIL", n=len(readings))]
 
 
-def run_observation_domain(spec, lake_root, adapter):
-    """Phase A. Returns per-case quantity rows. Clock identification and release windows are blocked by D1."""
-    out = {}
-    for case in spec["cases"]:
-        key, kind = case["case_key"], case["kind"]
-        rows = []
-        streams = {name: load_source_csv(lake_root, entry) for name, entry in case["source_streams"].items()
-                   if name in ("force", "lpt", "angle")}
-        if "force" in streams:
-            rows.append(_compare_force_samples(key, adapter, streams["force"]))
-            if kind == "SPATIAL_RELEASE":
-                rows.append(_row("FORCE_STATS_A", "BLOCKED_OPEN_DECISION", reason="pre-release window needs clock map (D1)"))
-            else:
-                rows.append(_compare_force_stats(key, adapter, streams["force"]))
-        if "lpt" in streams:
-            rows.append(_compare_lpt_samples(key, adapter, streams["lpt"]))
-        if kind in ("PLANAR_CABLE_TAUT", "SPATIAL_HOLD", "SPATIAL_RELEASE") and "angle" in streams:
-            if kind == "SPATIAL_RELEASE":
-                rows.append(_row("CABLE_DZ_NOMINAL_A", "BLOCKED_OPEN_DECISION",
-                                 reason="pre-release window needs clock map (D1)"))
-                rows.append(_row("CABLE_INTERVAL_SOUND_A", "BLOCKED_OPEN_DECISION",
-                                 reason="pre-release window needs clock map (D1)"))
-            else:
-                manifest = load_source_manifest(lake_root, case["source_manifest"])
-                rows.extend(_compare_cable(key, adapter, manifest, streams["angle"]))
-        if kind == "PLANAR_CONSTRAINED_GUIDE":
-            rows.append(_guide_attachment(key, adapter, streams["lpt"]))
-        rows.append(_row("CLOCK_IDENT_A", "BLOCKED_OPEN_DECISION",
-                         reason="reference_edge_times_s classification pending (D1); capture file not opened in prep"))
-        out[key] = rows
-    return {"phase": "A_OBSERVATION_DOMAIN", "spec_sha256": spec["spec_sha256"], "cases": out}
-
-
 def _guide_attachment(key, adapter, lpt):
     try:
         got = adapter.lpt_samples(key)["displacement_m"]
@@ -245,16 +331,59 @@ def _guide_attachment(key, adapter, lpt):
     return _row("GUIDE_ATTACHMENT_DISPLACEMENT_A", "PASS" if ok else "FAIL")
 
 
-def load_protected_reference(case_key, truth_root):
-    """Read protected TRUTH for one case. Not implemented in prep.
+def run_observation_domain(spec, lake_root, adapter):
+    """Phase A. Returns per-case quantity rows, or a refusal if the consumer revision is mixed.
 
-    Artifacts (names learned from producer code, not opened):
-      planar: TRUTH/<case>/reference.json with physics_times_s, attachment_vertical_m or bar_vertical_m,
-              lpt_true_sample_times_s, force true sample times, clocks.{force,lpt}.{offset_s,drift_ppm},
-              events.mathematical_motion_start_s, events.bottom_s, world_kind, source_manifest_sha256.
-      spatial: TRUTH/<case>/reference.json.gz (+ checksums.sha256) with force_true_times_s,
-               lpt_true_times_s, frames (t, contacts, bar_frame), controls.release_at_s,
-               source_manifest_sha256.
+    Protected reference values are never read. Pre-release release-window quantities are
+    BLOCKED_PROTECTED_WINDOW because the window boundary needs the protected clock map.
+    """
+    try:
+        records = adapter.final_attempt_records()
+        binding = check_single_head(records, [c["package_id"] for c in spec["cases"]])
+    except NotImplementedError:
+        binding = {"status": "NOT_IMPLEMENTED"}
+    except ConsumerRevisionMixed as exc:
+        return {"phase": "A_OBSERVATION_DOMAIN", "spec_sha256": spec["spec_sha256"],
+                "binding": {"status": "REFUSED_MIXED_CONSUMER_REVISION", "reason": str(exc)}, "cases": {}}
+    out = {}
+    for case in spec["cases"]:
+        key, kind = case["case_key"], case["kind"]
+        rows = []
+        streams = {name: load_source_csv(lake_root, entry) for name, entry in case["source_streams"].items()
+                   if name in ("force", "lpt", "angle")}
+        view = load_capture_device_view(lake_root, case["capture_evidence"])
+        rows.append(_compare_clock(key, adapter, view, expect_no_map=(kind == "PLANAR_CONSTRAINED_GUIDE_JITTER")))
+        if "force" in streams:
+            rows.append(_compare_force_samples(key, adapter, streams["force"]))
+            if kind == "SPATIAL_RELEASE":
+                rows.append(_row("FORCE_STATS_A", "BLOCKED_PROTECTED_WINDOW",
+                                 reason="pre-release window boundary needs the protected clock map"))
+            else:
+                rows.append(_compare_force_stats(key, adapter, streams["force"]))
+        if "lpt" in streams:
+            rows.append(_compare_lpt_samples(key, adapter, streams["lpt"]))
+        if kind == "PLANAR_CONSTRAINED_GUIDE":
+            rows.append(_guide_attachment(key, adapter, streams["lpt"]))
+        if kind == "SPATIAL_RELEASE":
+            for name in ("CABLE_DZ_NOMINAL_A", "CABLE_INTERVAL_SOUND_A"):
+                rows.append(_row(name, "BLOCKED_PROTECTED_WINDOW",
+                                 reason="pre-release window boundary needs the protected clock map"))
+        elif kind in ("PLANAR_CABLE_TAUT", "SPATIAL_HOLD"):
+            manifest = load_source_manifest(lake_root, case["source_manifest"])
+            rows.extend(_cable_rows(key, adapter, manifest, streams["angle"], whole_record_refusal=False))
+        elif kind == "PLANAR_CABLE_SLACK":
+            manifest = load_source_manifest(lake_root, case["source_manifest"])
+            rows.extend(_cable_rows(key, adapter, manifest, streams["angle"], whole_record_refusal=True))
+        out[key] = rows
+    return {"phase": "A_OBSERVATION_DOMAIN", "spec_sha256": spec["spec_sha256"], "binding": binding, "cases": out}
+
+
+def load_protected_reference(case_key, truth_root):
+    """Read protected TRUTH for one case. Not implemented in the preparation phase.
+
+    Artifact names and keys follow the producer writers (see spec protected_inputs). Notably the planar
+    reference.json and spatial reference.json.gz; the device-edge reference (reference_edge_times_s) lives in
+    the capture authority and is used only here, in B, for the true map check.
     """
     raise NotImplementedError("protected reference loading is not implemented in the preparation phase")
 

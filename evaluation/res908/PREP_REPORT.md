@@ -40,37 +40,53 @@ spacing, slack flags, sample values for a sanity check), and producer source cod
   - Statistical B-force thresholds as helpers, documented as 4-sigma acceptance.
 - `evaluate.py`:
   - Phase A runs against SOURCE data through `ConsumerResultAdapter`, whose methods raise
-    NotImplementedError. Unimplemented quantities report NOT_IMPLEMENTED. Clock identification
-    and release-window quantities report BLOCKED_OPEN_DECISION.
+    NotImplementedError. Unimplemented quantities report NOT_IMPLEMENTED. Release-window
+    quantities report BLOCKED_PROTECTED_WINDOW.
   - Phase B (`run_protected_conformance`) refuses unless `RES908_PROTECTED_PHASE=1`, the
     caller's expected hash equals the spec, and `spec-v1.sha256` matches. The truth loader is a
     signature with a docstring naming the artifacts and keys. It is not implemented.
 - Tests: `tests/evaluation/test_res908_references.py`, unittest. Run with
   `PYTHONPATH=<worktree> <venv python> -m unittest tests.evaluation.test_res908_references`.
-  Result: 21 tests OK, including a regenerated-spec byte comparison and a lake-backed SOURCE
+  Result: 27 tests OK, including a regenerated-spec byte comparison and a lake-backed SOURCE
   digest check. pytest is not installed in the producer venv, so unittest was used.
 
-## Open decisions for the lead (before freeze)
+## Lead decisions applied (third commit)
 
-- **D1, reference edge classification.** The A-clock recompute needs
-  `reference_edge_times_s`, which is stored in `DIAGNOSTICS/capture_authority.json` beside the
-  device-native edges. I did not open that file. Decide whether these four values are
-  source-visible capture evidence or protected. Until then A-clock and the release pre-release
-  window are BLOCKED_OPEN_DECISION. If protected, A-clock is limited to native-only consistency.
-- **Consumer revision of current attempts.** The current guide, jitter and slack attempts were
-  produced at consumer commit `60a16491`, not the reviewed head `c38474c8`. Decide whether to
-  re-run them at the frozen head before the protected comparison.
+1. **Reference edges are protected.** `reference_edge_times_s` is never read in phase A. Phase-A
+   clock identification is an inter-device map from the force-native edges to the lpt-native
+   edges, which observe the same pulse edges. Capture authority is read only through
+   `extract_capture_device_view`, an allowlist loader. A test asserts no `reference_*` key is
+   returned. The B-phase clock check is the true map error contained in consumer B_total.
+   Release window quantities in phase A report BLOCKED_PROTECTED_WINDOW, because the 1.0 s
+   boundary needs the protected physical-time map. Lead to confirm that deferral.
+2. **Consumer binding by single integrated head.** No attempt ids or revisions are pinned. The
+   evaluator reads the final attempts and refuses unless all 8 packages share one consumer
+   revision and native build (`check_single_head`). The three attempts at `60a16491` are not
+   evaluated under a mixed head.
+3. **Projection refusal rule.** A supported projection is expected for taut and spatial cases.
+   A refusal is CORRECT_REFUSAL only if its code is `SLACK_CABLE_VERTICAL_RECONSTRUCTION_REFUSED`
+   or `LPT_CABLE_GEOMETRY_UNSUPPORTED` AND SOURCE angle.csv has slack=1 samples (`classify_projection`).
+   Otherwise FAIL. The spatial and taut records have no slack, so any refusal there is FAIL.
+   The slack case expects a whole-record refusal with slack present.
+4. **0.2n retained.** The statistical B-force factor is f = 2·fc/fs = 0.2 (n_eff = 0.2n). It is
+   the conservative choice: independent producer noise would give f = 1, and 0.2 inflates sigma
+   by sqrt(5) to avoid false FAILs. The spec states this reason.
+5. **Protected key names from writer code.** Planar keys are confirmed at
+   `biosyngen/i2/paired_export.py` (lines 113-116, 161-162, 254, 315-325). Spatial keys are
+   confirmed at `scripts/export_spatial_hold_observations.py` (lines 63, 116-120). Both
+   `motion_end_s` and `force_true_sample_times_s` are confirmed. `bar_vertical_m` has no writer
+   and is not used. Two fields remain ambiguous and are marked
+   `resolve_at_protected_phase_from_code`: `frames[].t` and the per-frame contact/bar layout.
+
+## Open items still needing the lead
+
 - **Spatial LPT vertical emission.** The producer's LPT metrology has a refusal code
   `LPT_CABLE_GEOMETRY_UNSUPPORTED`, and the spatial manifests declare no planar
-  `derived_observation`. The spec expects the spatial vertical projection to be emitted, so a
-  refusal there is a FAIL. Confirm.
-- **Effective-count factor.** The brief gives two forms, n·fc/fs (0.1 n) and n·2·fc/fs (0.2 n).
-  I used 0.2 n. The producer's noise is independent per sample, so 0.2 is already conservative.
-- **Protected key names to confirm before B.** Planar force true sample time key, motion-end
-  event key, and whether the planar reference uses `attachment_vertical_m` or `bar_vertical_m`.
-- **Spatial force filter model.** I treated the verifier's SOS model (10 kHz bin replication,
-  Butterworth 100 Hz, DC initial state from the first sample, ADC step) as the declared filter
-  mapping, so spatial B-force is compared rather than marked MODEL_DOMAIN_MISMATCH. Confirm.
+  `derived_observation`. Under the projection rule, a refusal there is FAIL because there is no
+  slack. Confirm that the supported projection is the intended outcome.
+- **Spatial force filter model.** The verifier's SOS model (10 kHz bin replication, Butterworth
+  100 Hz, DC initial state from the first sample, ADC step) is treated as the declared filter
+  mapping, so spatial B-force is compared. Confirm.
 - **Event brackets.** Guide brackets are compared only if emitted. Spatial events are out of
   scope, and the release contact-loss transition is not included.
 

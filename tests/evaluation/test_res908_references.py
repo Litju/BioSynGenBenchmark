@@ -180,11 +180,83 @@ class EvaluatorGateTests(unittest.TestCase):
             self.skipTest("lake not present")
         spec = E.load_spec()
         result = E.run_observation_domain(spec, LAKE, E.ConsumerResultAdapter())
+        self.assertEqual(result["binding"]["status"], "NOT_IMPLEMENTED")
         for key, rows in result["cases"].items():
             for row in rows:
                 self.assertNotEqual(row["status"], "PASS", (key, row))
             clock = [r for r in rows if r["quantity"] == "CLOCK_IDENT_A"][0]
-            self.assertEqual(clock["status"], "BLOCKED_OPEN_DECISION")
+            self.assertEqual(clock["status"], "NOT_IMPLEMENTED")
+
+
+class CaptureAllowlistTests(unittest.TestCase):
+    RAW = json.dumps({
+        "capture_error_bound_s": 2e-6, "contract_id": "BSMB-FOUR-EDGE-CAPTURE-1.0",
+        "mechanism": "SIMULATED_EXTERNAL_HARDWARE_CAPTURE", "capture_accuracy_status": "ASSUMED",
+        "fit_edge_indices": [0, 3], "held_out_edge_indices": [1, 2],
+        "reference_clock_id": "external-pulse-clock", "reference_edge_times_s": [0.0, 1.0, 2.0, 3.0],
+        "recording_hashes": {"force": "x"}, "source_manifest_sha256": "y",
+        "devices": {"force": {"clock_id": "force", "edge_native_times_s": [0.1, 1.1, 2.1, 3.1]},
+                    "lpt": {"clock_id": "lpt", "edge_native_times_s": [0.2, 1.2, 2.2, 3.2],
+                            "reference_edge_times_s": [9.0]}}}).encode("utf-8")
+
+    @staticmethod
+    def _keys(obj, out):
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                out.add(k)
+                CaptureAllowlistTests._keys(v, out)
+        elif isinstance(obj, list):
+            for v in obj:
+                CaptureAllowlistTests._keys(v, out)
+        return out
+
+    def test_loader_never_returns_reference_keys(self):
+        view = E.extract_capture_device_view(self.RAW)
+        keys = self._keys(view, set())
+        self.assertFalse([k for k in keys if k.startswith("reference")], keys)
+        self.assertEqual(view["devices"]["force"]["edge_native_times_s"], [0.1, 1.1, 2.1, 3.1])
+        self.assertEqual(view["fit_edge_indices"], [0, 3])
+        self.assertEqual(set(view["devices"]["lpt"]), {"edge_native_times_s"})
+
+    @unittest.skipUnless(LAKE_PRESENT, "lake not present")
+    def test_lake_capture_view_exposes_only_allowlisted_keys(self):
+        spec = E.load_spec()
+        case = next(c for c in spec["cases"] if c["case_key"] == "guide_827b4359")
+        view = E.load_capture_device_view(LAKE, case["capture_evidence"])
+        self.assertEqual(set(view), set(E.CAPTURE_TOP_KEYS) | {"devices"})
+        self.assertEqual(set(view["devices"]), {"force", "lpt"})
+
+
+class ConsumerBindingAndProjectionTests(unittest.TestCase):
+    PACKAGES = [f"p{i}" for i in range(8)]
+
+    def _records(self, rev="abc123", build="b1"):
+        return [dict(package_id=p, consumer_revision=rev, native_build=build, attempt_id=f"a{p}")
+                for p in self.PACKAGES]
+
+    def test_single_head_is_accepted(self):
+        result = E.check_single_head(self._records(), self.PACKAGES)
+        self.assertEqual(result["status"], "SINGLE_INTEGRATED_HEAD")
+
+    def test_mixed_revision_is_refused(self):
+        records = self._records()
+        records[3]["consumer_revision"] = "old999"
+        with self.assertRaises(E.ConsumerRevisionMixed):
+            E.check_single_head(records, self.PACKAGES)
+
+    def test_incomplete_or_duplicate_attempts_are_refused(self):
+        with self.assertRaises(E.ConsumerRevisionMixed):
+            E.check_single_head(self._records()[:7], self.PACKAGES)
+        records = self._records() + [self._records()[0]]
+        with self.assertRaises(E.ConsumerRevisionMixed):
+            E.check_single_head(records, self.PACKAGES)
+
+    def test_projection_refusal_rule(self):
+        self.assertEqual(E.classify_projection(E.REFUSAL_SLACK, 2272), "CORRECT_REFUSAL")
+        self.assertEqual(E.classify_projection(E.REFUSAL_SLACK, 0), "FAIL")
+        self.assertEqual(E.classify_projection("LPT_CABLE_GEOMETRY_UNSUPPORTED", 0), "FAIL")
+        self.assertEqual(E.classify_projection("LPT_CABLE_GEOMETRY_UNSUPPORTED", 5), "CORRECT_REFUSAL")
+        self.assertEqual(E.classify_projection("SOME_OTHER_CODE", 5), "FAIL")
 
 
 class LakeBackedTests(unittest.TestCase):
