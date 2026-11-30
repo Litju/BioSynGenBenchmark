@@ -143,10 +143,43 @@ def _git_head():
                           text=True).stdout.strip()
 
 
+RUN1_SPEC_PREFIX = "2b88c2b6ccd9"  # spec file digest prefix used in run 1 (execution ids res908v2-<case>-<prefix>)
+R2_OUTCOMES_DIR = PROTECTED_RUN / "r2-outcomes"
+R2_COMBINED_NAME = "phase-b-outcomes-v2-r2.json"
+R2_PUBLICATION_NAME = "publication-r2.json"
+SLACK_CASE_KEY = "slack_bce24d2c"
+
+
+def run1_execution_id(case_key):
+    return f"res908v2-{case_key}-{RUN1_SPEC_PREFIX}"
+
+
+def slack_annotation(spec, a_rows, slack_count):
+    """Annotation only. The FAIL of SLACK_EVIDENCE_A is not changed (lead decision: no rule amendment after protected access)."""
+    named = dict(E2.flatten_statuses(a_rows))
+    passing = []
+    if named.get("CABLE_NO_VERTICAL_ON_REFUSAL_A") == "PASS":
+        passing.append("no vertical payload emitted (CABLE_NO_VERTICAL_ON_REFUSAL_A PASS)")
+    if named.get("REFUSAL_TABLE_B") == "PASS":
+        passing.append("product refusal CABLE_SLACK_VERTICAL_RECONSTRUCTION_REFUSED emitted; refusal set equal to the expectation (REFUSAL_TABLE_B PASS)")
+    passing.append(f"observed slack=1 samples in SOURCE angle.csv: {slack_count}")
+    passing.append("producer-to-product correspondence recorded (refusal_table.slack_correspondence)")
+    return {
+        "code": "RULE_DEFECT_PENDING_OWNER_ADJUDICATION",
+        "failing_row": "SLACK_EVIDENCE_A",
+        "clauses": {
+            "cable.slack_refusal": spec["cable"]["slack_refusal"],
+            "refusal_table.slack_correspondence": E.canonical_bytes(spec["refusal_table"]["slack_correspondence"]).decode("ascii").rstrip("\n"),
+        },
+        "passing_scientific_checks": passing,
+        "verdict_computation": "unchanged: the frozen FAIL stands",
+    }
+
+
 def run(lake_root=E2.LAKE_ROOT_DEFAULT, bsg_root=REPO_ROOT, python="E:/Data/Projects/BioSynGenBenchmark/.venv/Scripts/python.exe",
         environ=None, expected_rules_sha256=None, publish=False):
-    """Execute Phase B after every gate. Writes protected outputs to PROTECTED_RUN only, the verdict summary to
-    SUMMARY_PATH, and publishes to the lake only when publish=True."""
+    """Phase B (run 2). One outcome file per case; each execution id binds that case's outcome digest.
+    Protected-derived outcomes go only to the git-ignored protected-run directory and the lake."""
     import os
     environ = os.environ if environ is None else environ
     spec, file_sha = E2.load_spec_v2()
@@ -166,42 +199,90 @@ def run(lake_root=E2.LAKE_ROOT_DEFAULT, bsg_root=REPO_ROOT, python="E:/Data/Proj
     if a_result["admission"]["status"] != "ADMITTED":
         raise E2.AdmissionRefused("; ".join(a_result["admission"]["reasons"]))
 
-    outcomes = {"phase": "B_PROTECTED_CONFORMANCE_V2", "rules_sha256": spec["spec_rules_sha256"],
-                "pins_sha256": hashlib.sha256(E2.PINS_PATH.read_bytes()).hexdigest(), "gate": gate,
-                "producer_binding": binding, "admission": a_result["admission"], "cases": {}}
+    pins_sha = hashlib.sha256(E2.PINS_PATH.read_bytes()).hexdigest()
+    cases_out = {}
     for case in view["cases"]:
         key = case["case_key"]
         source_manifest = Path(lake_root, "source/objects/sha256", case["source_manifest"]["sha256"][:2],
                                case["source_manifest"]["sha256"]).read_bytes()
+        base = {"kind": "RES908_CASE_OUTCOME", "run": "r2", "case_key": key, "rules_sha256": spec["spec_rules_sha256"],
+                "pins_sha256": pins_sha, "supersedes_execution_id": run1_execution_id(key),
+                "admission": a_result["admission"]["status"], "producer_binding": binding["status"],
+                "a_rows": a_result["cases"].get(key, [])}
         try:
             loaded = E2.load_protected_reference(lake_root, case["package_id"], case["kind"], _expected_binding(case))
             ref = E2.normalize_writer_document(case["kind"], loaded, source_manifest, case["case_id"])
         except (E2.ProtectedReferenceRefused, E2.ProtectedReferenceIncomplete) as exc:
-            outcomes["cases"][key] = {"status": "BLOCKED_PROTECTED_REFERENCE", "reason": str(exc),
-                                      "verdict": "PROTECTED_CASE_INCOMPLETE"}
+            base.update({"status": "BLOCKED_PROTECTED_REFERENCE", "reason": str(exc), "verdict": {
+                "verdict": "INCOMPLETE", "applicable_rows": 0, "not_pass": [], "limitations": []},
+                "verdict_name": "PROTECTED_CASE_INCOMPLETE"})
+            cases_out[key] = base
             continue
         manifest = json.loads(source_manifest.decode("utf-8"))
         b_rows = run_case_b(case, adapter, lake_root, ref, manifest)
-        named = named_statuses(a_result["cases"][key], b_rows)
-        verdict = E2.case_verdict(named)
-        outcomes["cases"][key] = {"catalog_sha256": loaded["catalog_sha256"], "a_rows": a_result["cases"][key],
-                                  "b_rows": b_rows, "verdict": verdict,
-                                  "verdict_name": "PROTECTED_CASE_" + verdict["verdict"]}
-    PROTECTED_RUN.mkdir(exist_ok=True)
-    outcomes_bytes = E.canonical_bytes(outcomes)
-    (PROTECTED_RUN / "phase-b-outcomes-v2.json").write_bytes(outcomes_bytes)
+        verdict = E2.case_verdict(named_statuses(a_result["cases"][key], b_rows))
+        base.update({"catalog_sha256": loaded["catalog_sha256"], "b_rows": b_rows, "verdict": verdict,
+                     "verdict_name": "PROTECTED_CASE_" + verdict["verdict"]})
+        if key == SLACK_CASE_KEY:
+            streams = E2.source_streams(lake_root, case)
+            base["annotation"] = slack_annotation(spec, a_result["cases"][key], sum(streams["angle"]["slack"]))
+        cases_out[key] = base
+
+    R2_OUTCOMES_DIR.mkdir(parents=True, exist_ok=True)
+    per_case = {}
+    for key, outcome in cases_out.items():
+        data = E.canonical_bytes(outcome)
+        sha = hashlib.sha256(data).hexdigest()
+        path = R2_OUTCOMES_DIR / f"{key}.json"
+        path.write_bytes(data)
+        per_case[key] = {"outcome_sha256": sha, "outcome_path": str(path),
+                         "execution_id": f"res908v2-{key}-{file_sha[:12]}-r2-{sha[:12]}"}
+    combined = {"phase": "B_PROTECTED_CONFORMANCE_V2_R2", "rules_sha256": spec["spec_rules_sha256"], "pins_sha256": pins_sha,
+                "spec_file_sha256": file_sha, "gate": gate, "producer_binding": binding,
+                "admission": a_result["admission"], "cases": cases_out, "per_case": per_case}
+    (PROTECTED_RUN / R2_COMBINED_NAME).write_bytes(E.canonical_bytes(combined))
     publication = None
     if publish:
-        publication = publish_all(spec, pins, outcomes, outcomes_bytes, file_sha, lake_root, bsg_root, python)
-    summary = public_summary(spec, pins, outcomes)
-    summary["publication"] = publication
-    SUMMARY_PATH.parent.mkdir(exist_ok=True)
-    SUMMARY_PATH.write_bytes(E.canonical_bytes(summary))
-    return summary
+        publication = publish_r2(spec, pins, cases_out, per_case, lake_root, bsg_root, python, file_sha)
+        (PROTECTED_RUN / R2_PUBLICATION_NAME).write_bytes(E.canonical_bytes(publication))
+    return {"combined": combined, "publication": publication}
 
 
 def _count_rows(lake_root, case):
     return len(E.load_source_csv(lake_root, case["source_streams"]["force"])["time_s"])
+
+
+def publish_r2(spec, pins, cases_out, per_case, lake_root, bsg_root, python, spec_file_sha256):
+    """One EvaluationReceipt per case with a protected reference. Each receipt binds its own outcome file.
+    Readback compares the stored receipt, specification and that case's outcome bytes."""
+    spec_bytes = Path(E2.SPEC_V2_PATH).read_bytes()
+    attempts = {p["case_key"]: p["consumer_attempt_id"] for p in pins["cases"]}
+    results = {}
+    for case in spec["cases"]:
+        key = case["case_key"]
+        outcome = cases_out.get(key, {})
+        if "catalog_sha256" not in outcome:
+            results[key] = {"status": "NOT_PUBLISHED", "reason": outcome.get("status")}
+            continue
+        outcome_path = Path(per_case[key]["outcome_path"])
+        outcome_bytes = outcome_path.read_bytes()
+        execution_id = per_case[key]["execution_id"]
+        receipt = E2.build_evaluation_receipt(
+            execution_id=execution_id, spec_file_sha256=spec_file_sha256,
+            result_bundle_sha256=E2.result_publication_manifest(lake_root, attempts[key]),
+            catalog_sha256=outcome["catalog_sha256"], outcomes_bytes=outcome_bytes,
+            disposition=outcome["verdict_name"])
+        receipt_bytes = E.canonical_bytes(receipt)
+        receipt_path = PROTECTED_RUN / "r2-receipts" / f"{execution_id}.json"
+        receipt_path.parent.mkdir(parents=True, exist_ok=True)
+        receipt_path.write_bytes(receipt_bytes)
+        E2.publish_evaluation_cli(lake_root, attempts[key], receipt_path, E2.SPEC_V2_PATH, outcome_path, bsg_root, python)
+        readback = E2.readback_evaluation(lake_root, execution_id, receipt_bytes, spec_bytes, outcome_bytes)
+        results[key] = {"execution_id": execution_id, "receipt_sha256": readback["manifest_sha256"],
+                        "outcome_sha256": per_case[key]["outcome_sha256"], "readback": readback["status"],
+                        "readback_checks": readback["checks"], "verdict": outcome["verdict_name"],
+                        "attempt_id": attempts[key]}
+    return results
 
 
 def public_summary(spec, pins, outcomes):
@@ -221,33 +302,6 @@ def public_summary(spec, pins, outcomes):
     return {"phase": "B_SUMMARY_V2", "rules_sha256": spec["spec_rules_sha256"], "pins_sha256": outcomes["pins_sha256"],
             "gate": "PASSED", "admission": outcomes["admission"]["status"], "producer_binding": outcomes["producer_binding"]["status"],
             "counts": counts, "tolerances": sorted(spec["tolerances"]), "cases": cases}
-
-
-def publish_all(spec, pins, outcomes, outcomes_bytes, spec_file_sha256, lake_root, bsg_root, python):
-    """One EvaluationReceipt per case that has a protected reference; disposition is the case verdict; read back."""
-    spec_bytes = Path(E2.SPEC_V2_PATH).read_bytes()
-    results = {}
-    for case in spec["cases"]:
-        key = case["case_key"]
-        item = outcomes["cases"].get(key, {})
-        if "catalog_sha256" not in item:
-            results[key] = {"status": "NOT_PUBLISHED", "reason": item.get("status")}
-            continue
-        attempt = next(p["consumer_attempt_id"] for p in pins["cases"] if p["case_key"] == key)
-        execution_id = f"res908v2-{key}-{spec_file_sha256[:12]}".lower()
-        receipt = E2.build_evaluation_receipt(
-            execution_id=execution_id, spec_file_sha256=spec_file_sha256,
-            result_bundle_sha256=E2.result_publication_manifest(lake_root, attempt),
-            catalog_sha256=item["catalog_sha256"], outcomes_bytes=outcomes_bytes,
-            disposition=item["verdict_name"])
-        receipt_bytes = E.canonical_bytes(receipt)
-        receipt_path = PROTECTED_RUN / "receipts" / f"{execution_id}.json"
-        receipt_path.parent.mkdir(parents=True, exist_ok=True)
-        receipt_path.write_bytes(receipt_bytes)
-        outcomes_path = PROTECTED_RUN / "phase-b-outcomes-v2.json"
-        E2.publish_evaluation_cli(lake_root, attempt, receipt_path, E2.SPEC_V2_PATH, outcomes_path, bsg_root, python)
-        results[key] = E2.readback_evaluation(lake_root, execution_id, receipt_bytes, spec_bytes, outcomes_bytes)
-    return results
 
 
 if __name__ == "__main__":

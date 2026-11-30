@@ -118,7 +118,8 @@ def _explain(name, status):
 
 
 def build():
-    outcomes = json.loads((PB.PROTECTED_RUN / "phase-b-outcomes-v2.json").read_text(encoding="utf-8"))
+    outcomes = json.loads((PB.PROTECTED_RUN / PB.R2_COMBINED_NAME).read_text(encoding="utf-8"))
+    publication = json.loads((PB.PROTECTED_RUN / PB.R2_PUBLICATION_NAME).read_text(encoding="utf-8"))
     phase_a = json.loads((RESULTS / "phase-a-v2.json").read_text(encoding="utf-8"))
     spec = json.loads((HERE / "spec-v2.json").read_text(encoding="utf-8"))
     pins = json.loads((HERE / "cohort-pins-v2.json").read_text(encoding="utf-8"))
@@ -143,12 +144,17 @@ def build():
             if name.startswith("REFUSAL_TABLE_B"):
                 entry["refusal_correctness"] = status
             row_entries.append(entry)
+        pub = publication.get(key, {})
         summary_cases[key] = {"case_key": key, "package_id": by_key[key]["package_id"],
                               "consumer_attempt_id": by_key[key]["consumer_attempt_id"],
                               "catalog_sha256": item.get("catalog_sha256"), "verdict": verdict["verdict"],
                               "verdict_name": item["verdict_name"], "applicable_rows": verdict["applicable_rows"],
                               "rows": {n: s for n, s in rows if s not in ("NOT_APPLICABLE",)},
-                              "limitations": verdict["limitations"]}
+                              "limitations": verdict["limitations"],
+                              "execution_id": pub.get("execution_id"), "receipt_sha256": pub.get("receipt_sha256"),
+                              "outcome_sha256": pub.get("outcome_sha256"), "readback": pub.get("readback"),
+                              "supersedes_execution_id": item.get("supersedes_execution_id"),
+                              "annotation": item.get("annotation")}
         matrix.append((key, row_entries))
     publication = {}
     for key in sorted(outcomes["cases"]):
@@ -157,6 +163,7 @@ def build():
                "gate": outcomes["gate"]["gate"], "admission": outcomes["admission"]["status"],
                "producer_binding": outcomes["producer_binding"]["status"],
                "case_verdict_counts": counts, "row_status_counts_by_class": class_counts,
+               "run": "r2", "supersedes_run": "run1 (superseded; bytes retained, evaluator_default EXCLUDE)",
                "cases": summary_cases, "blindness_disclosure": spec["blindness_disclosure"],
                "known_development_controls": spec["known_development_controls"],
                "claim_ceiling": spec["claim_ceiling"], "tolerance_ids": sorted(spec["tolerances"])}
@@ -193,6 +200,12 @@ def write_md_verdicts(doc):
     for key, c in doc["cases"].items():
         not_pass = [f"{n}:{s}" for n, s in c["rows"].items() if s not in ("PASS",) and s != "NOT_APPLICABLE" and not any(n == l.split(":")[0] for l in c["limitations"])]
         lines.append(f"| {key} | {c['verdict']} | {c['applicable_rows']} | {', '.join(not_pass) or '-'} | {', '.join(c['limitations']) or '-'} |")
+    for key, c in doc["cases"].items():
+        if c.get("annotation"):
+            ann = c["annotation"]
+            lines += ["", f"Annotation on {key}: **{ann['code']}** (row {ann['failing_row']}). The FAIL is the frozen verdict; the annotation only records the conflict.",
+                      "Clauses: " + "; ".join(f"{k}: {v}" for k, v in ann["clauses"].items()) + ".",
+                      "Scientific checks that pass: " + "; ".join(ann["passing_scientific_checks"]) + "."]
     lines += ["", "Row status counts by class: " + json.dumps(doc["row_status_counts_by_class"], sort_keys=True) + ".", "",
               "## Blindness", "", doc["blindness_disclosure"], "", "## Known development controls", "", doc["known_development_controls"], "",
               f"Claim ceiling: {doc['claim_ceiling']}. Any case that is not PASS is C0.", ""]
@@ -208,7 +221,15 @@ def write_matrix(matrix, doc, spec):
              "## Known development controls", "", spec["known_development_controls"], ""]
     for key, entries in matrix:
         case = doc["cases"][key]
-        lines += [f"## {key}", "", f"Verdict **{case['verdict']}** ({case['verdict_name']}). Claim ceiling C0 (not PASS), spec ceiling {spec['claim_ceiling']}.", "",
+        lines += [f"## {key}", "", f"Verdict **{case['verdict']}** ({case['verdict_name']}). Claim ceiling C0 (not PASS), spec ceiling {spec['claim_ceiling']}.",
+                  f"Execution `{case.get('execution_id')}`; receipt sha256 `{case.get('receipt_sha256')}`; readback {case.get('readback')}.", ""]
+        if case.get("annotation"):
+            ann = case["annotation"]
+            lines += [f"**Annotation {ann['code']}** on {ann['failing_row']}: the frozen FAIL is kept, and the case verdict is not changed by the annotation.",
+                      "", "Clauses in conflict:"]
+            lines += [f"- {k}: {v}" for k, v in ann["clauses"].items()]
+            lines += ["", "Scientific checks that pass:"] + [f"- {c}" for c in ann["passing_scientific_checks"]] + [""]
+        lines += [
                   "| row | class | scope | numerical reference identity | tolerance | verdict | refusal correctness | limitation |",
                   "|---|---|---|---|---|---|---|---|"]
         for e in entries:
