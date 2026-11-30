@@ -10,8 +10,8 @@ Branch `claude/res908-evaluator-v2`, based on v1 head `d12f05f`. Prep only. Phas
 ## Spec v2
 
 - `spec-v2.json`, schema `RES908-EVALUATION-SPEC-2.0`.
-- `spec_sha256` = `637254647327fa9c14c2391d32eb54c856cf677dce5e7ae66fea061f4cfe6fd8`
-- File digest (bound as `EvaluationReceipt.specification`): `265bfbef37c0beb3426853ad5beed5af084703974c3194a2a289af7c4f02eef5`
+- `spec_sha256` = `282148643e130b63f7e6d1023aa3ea386eef17a7188b12d4eae1c47eafe5a9d0`
+- File digest (bound as `EvaluationReceipt.specification`): `bffa02cfc686de80dab419390332b9a02c74bc3767f57e58dfc400ebaab9ecb7`
 - `spec-v2.sha256` commits the canonical hash. The loader refuses any mismatch.
 - v1 unchanged: file digest `b1456f47…`, `spec_sha256` `e347044a…`, `results/` and `references.py`/`evaluate.py` byte-identical.
 
@@ -36,10 +36,12 @@ Every key name and formula comes from the producer writer code:
 | PLANAR_CONSTRAINED_GUIDE_JITTER | COMPARABLE (consumer refuses, so NOT_APPLICABLE in practice) | NOT_APPLICABLE | MODEL_DOMAIN_MISMATCH_NOT_COMPARED | COMPARABLE (events written; none emitted) | - |
 | PLANAR_CABLE_TAUT | COMPARABLE | COMPARABLE | MODEL_DOMAIN_MISMATCH_NOT_COMPARED | NOT_WRITTEN (model_events not normalized) | - |
 | PLANAR_CABLE_SLACK | COMPARABLE | NOT_APPLICABLE (typed refusal) | MODEL_DOMAIN_MISMATCH_NOT_COMPARED | NOT_WRITTEN | - |
-| SPATIAL_HOLD | COMPARABLE | COMPARABLE | MODEL_DOMAIN_MISMATCH_NOT_COMPARED | NOT_APPLICABLE | - |
-| SPATIAL_RELEASE | COMPARABLE | COMPARABLE | MODEL_DOMAIN_MISMATCH_NOT_COMPARED | NOT_APPLICABLE | COMPARABLE (`release_at_s`, pre-release prefix by true time) |
+| SPATIAL_HOLD | COMPARABLE | COMPARABLE | COMPARABLE (MODEL_REFERENCE_NOISELESS_V1) | NOT_APPLICABLE | - |
+| SPATIAL_RELEASE | COMPARABLE | COMPARABLE | COMPARABLE (MODEL_REFERENCE_NOISELESS_V1) | NOT_APPLICABLE | COMPARABLE (`release_at_s`, pre-release prefix by true time) |
 
-**Force model is not comparable for any kind.** Neither writer stores a noiseless filtered model at the sample instants. The planar reference holds only true sample times, and the spatial reference holds latent per-frame loads and routing. Comparing those with filtered, binned observations would be a domain mismatch, so the spec label is `MODEL_DOMAIN_MISMATCH_NOT_COMPARED`. The statistical FORCE thresholds remain defined in `references_v2` but are not applied.
+**Spatial FORCE is comparable through `MODEL_REFERENCE_NOISELESS_V1`** (`model_reference.py`). The evaluator builds the producer's declared instrument model inside Phase B from the protected latent per-plate loads. It imports the producer's `analog_bin_average`, `butterworth2_coefficients`, `CUTOFF_HZ` and `ANALOG_RATE_HZ`. The filter loop and the interpolation are mirrored from `acquire_force` (`force_acquisition.py:65-67`, `:78`) with noise 0 and no ADC. Samples are taken at the protected true instants. The discrepancy allowance is 0, since both sides use the same model. Statistical thresholds use SOURCE `noise_sd_n` (0.15 N). The informational latent-versus-model report is labelled `NONE_NOT_A_CHECK` and never enters a threshold.
+
+**Planar FORCE stays `MODEL_DOMAIN_MISMATCH_NOT_COMPARED`.** The planar truth does carry latent per-contact forces (`support_intervals.csv`). The planar instrument chain (DualPlate gains and offsets, cross-talk, 250 Hz filter, per-plate routing, noise, ADC) is not reproducible from truth alone without re-running the world, so it is not encoded in this amendment.
 
 ### Tests
 
@@ -60,7 +62,7 @@ The public SOURCE manifests of the planar packages contain producer drift and of
 
 1. **Planar noise is public.** The front-end noise SD is in the SOURCE `operator_notes`. The earlier spec note that it needed a protected scale was wrong and is corrected.
 2. **Producer planar interval.** `biosyngen/i2/cable_geometry.py::_height_interval` uses `[ℓ, ℓ+q]`, narrower than the approved model by q/2. The consumer's cable projection matches the approved model (earlier Phase A rows, commit `d76a7eb`).
-3. **Planar taut protocol.** The test uses the `back_squat` writer as the cable producer. The protocol that generated `bd2bd8c0` is not confirmed from its SOURCE in this lane. The normalizer depends only on the cable reference layout, so the kind mapping still needs confirming.
+3. **Planar taut protocol (confirmed from public sources).** `bd2bd8c0` is `trial-00000524-0001`, index 1 of the public RES524 pilot config (`docs/i3/RES524_PILOT_CONFIG.json`, seed 524, protocol `deadlift`). Its config digest `283adf4d…` matches the producer's recorded `CONFIG_SHA` in `scripts/execute_res524_pilot.py`. The slack control `bce24d2c` is `trial-00000525-0000` under `--protocol deadlift` (SLACK seed 525). The public SOURCE manifests do not name a protocol; the link is from the trial id and the pilot config. The kind labels `PLANAR_CABLE_TAUT` and `PLANAR_CABLE_SLACK` are unchanged. The protocol is recorded as evidence per case in the spec.
 4. **Guide total mean.** `FORCE_SUM_DIFFERENCE` 928.19 N vs reference total mean 931.63 N is unresolved.
 
 ## Not encoded or open
@@ -70,7 +72,7 @@ The public SOURCE manifests of the planar packages contain producer drift and of
 - Image identity: no image digest key exists in current bundles; `image_id` is now required in `isolation.json`.
 - New consumer outputs (total FORCE peak and integral, paired FORCE, taut and slack clock receipts, guide attachment, identity records) have no bundle yet. Adapter methods return NOT_EMITTED.
 - `publish-evaluation` end to end: needs a registered reference and a finalized result. Readback is tested on synthetic objects only.
-- The spatial FORCE model would need a noiseless re-run of the producer acquisition chain. It is not written, so it is not reconstructed here.
+- The spatial FORCE model is rebuilt in Phase B by MODEL_REFERENCE_NOISELESS_V1 from the protected latent loads. Its correctness rests on the producer-equivalence test against `acquire_force` (ADC half-step bound), not on a separate reference run.
 
 ## Protected boundary
 
@@ -79,7 +81,7 @@ The public SOURCE manifests of the planar packages contain producer drift and of
 
 ## Tests and commands
 
-- All evaluation tests: `<venv python> -m unittest tests.evaluation.test_res908_references tests.evaluation.test_res908_v2 tests.evaluation.test_res908_truth_normalizer` (from the worktree root). Result: 81 OK, about 26 s.
+- All evaluation tests: `<venv python> -m unittest tests.evaluation.test_res908_references tests.evaluation.test_res908_v2 tests.evaluation.test_res908_truth_normalizer tests.evaluation.test_res908_model_reference` (from the worktree root). Result: 87 OK, about 34 s. The model-reference tests call the producer's `acquire_force` on synthetic loads and check the noiseless model within the ADC half-step.
 
 ## Attribution
 
