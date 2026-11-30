@@ -5,7 +5,7 @@ This record is additive. It lists each v1 FAIL and NOT_EMITTED item (and the v1 
 **These amendments were made after Phase A of v1 and before any protected reference access. v1 specification, hash and results are preserved unchanged.**
 
 - v1 spec: `evaluation/res908/spec-v1.json`, `spec_sha256` `e347044aa6313377339506e3c78b087a173d9645e569e6776a45b299512b21ea` (unchanged file and hash).
-- v2 spec: `evaluation/res908/spec-v2.json`, `spec_sha256` `d8c10beed01e02c8fdf2a84e2c210de6b590e99d49bad1606f99efae35d89e96`, file digest in `spec-v2.sha256`.
+- v2 spec: `evaluation/res908/spec-v2.json`, `spec_sha256` `11b144c57e37ba90b4cd05f89549402d730b6bf9abb4349d80fdbdb0ee188911`, file digest in `spec-v2.sha256`.
 
 ## Owner-approved corrections
 
