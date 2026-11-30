@@ -162,5 +162,45 @@ class ProtectedReferenceTests(unittest.TestCase):
         self.assertEqual(written, [])
 
 
+    def test_res524_shaped_catalog_with_authority_round_trips(self):
+        catalog = self.catalog()
+        catalog["producer_run"] = dict(id="runs/synthetic", receipts=dict(
+            generation_receipt="2" * 64, execution_a="3" * 64, execution_b="4" * 64,
+            verification_a="5" * 64, verification_b="5" * 64))
+        catalog["producer_revision_authority"] = "synthetic authority text"
+        self.commit(catalog)
+        result = steward.verify_protected_reference(self.lake.root, self.package_id)
+        self.assertEqual(result["status"], "VERIFIED_PROTECTED_REFERENCE")
+
+    def test_unknown_receipt_set_or_empty_authority_is_refused(self):
+        catalog = self.catalog()
+        catalog["producer_run"]["receipts"]["unexpected"] = "6" * 64
+        with self.assertRaises(ValueError):
+            self.commit(catalog)
+        catalog = self.catalog()
+        catalog["producer_revision_authority"] = ""
+        with self.assertRaises(ValueError):
+            self.commit(catalog)
+        self.assertFalse(self.index_path().exists())
+
+    def test_truth_listing_refuses_unlisted_and_mismatched_files(self):
+        roles = {"reference.json": ("truth-reference", "application/json"),
+                 "checksums.sha256": ("truth-checksums", "text/plain")}
+        truth = self.root / "truth524"
+        truth.mkdir()
+        (truth / "reference.json").write_bytes(self.reference)
+        listing = f"{self.reference_sha}  reference.json\n".encode("ascii")
+        (truth / "checksums.sha256").write_bytes(listing)
+        result = steward.truth_listing(truth, roles)
+        self.assertEqual(sorted(result), ["checksums.sha256", "reference.json"])
+        (truth / "extra.csv").write_bytes(b"unlisted\n")
+        with self.assertRaises(ValueError):
+            steward.truth_listing(truth, roles)
+        (truth / "extra.csv").unlink()
+        (truth / "checksums.sha256").write_bytes(f"{'9' * 64}  reference.json\n".encode("ascii"))
+        with self.assertRaises(ValueError):
+            steward.truth_listing(truth, roles)
+
+
 if __name__ == "__main__":
     unittest.main()

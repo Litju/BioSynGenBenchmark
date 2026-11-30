@@ -25,45 +25,61 @@ INDEX_KIND = "ProtectedReferenceIndex"
 CATALOG_FIELDS = {"kind", "schema_version", "package_id", "dataset", "case_id", "acquisition_id",
                   "producer_revision", "producer_run", "source_manifest_sha256",
                   "generation_receipt_sha256", "files"}
+AUTHORITY_FIELD = "producer_revision_authority"
 FILE_FIELDS = {"role", "original_relative_path", "sha256", "bytes", "media_type"}
-RECEIPT_FIELDS = {"generation_receipt", "replay_summary", "verification_a", "verification_b"}
+RES840_RECEIPTS = {"generation_receipt", "replay_summary", "verification_a", "verification_b"}
+RES524_RECEIPTS = {"generation_receipt", "execution_a", "execution_b", "verification_a", "verification_b"}
 REPO = Path(__file__).resolve().parents[1]
 PRODUCER_ROOT = Path("E:/Data/Projects/BioSynGenBenchmark")
-CHUNK = 1024 * 1024
+SLACK_REFUSAL = "NOT_EVALUABLE_SLACK_CABLE_REFUSED"
 
-RES524_REVISION = "8c18d818d580cae81ce7104c52a0e4110fe64401"
+# Reference roles for each file kind. RES-840 cases hold a gzip reference and its checksum listing.
+# RES-524 cases hold a flat, sealed TRUTH inventory (checksums.sha256 lists every other file).
+TRUTH_840 = {"reference.json.gz": ("truth-reference", "application/gzip"),
+             "checksums.sha256": ("truth-checksums", "text/plain")}
+TRUTH_524 = {"checksums.sha256": ("truth-checksums", "text/plain"),
+             "reference.json": ("truth-reference", "application/json"),
+             "support_intervals.csv": ("truth-support-intervals", "text/csv"),
+             "context_qualification.json": ("truth-context-qualification", "application/json"),
+             "mechanics_submission.json": ("truth-mechanics-submission", "application/json"),
+             "model_events.json": ("truth-model-events", "application/json")}
+
+RES524_REVISION = "9732c84e1737e5e52ec436799a31c439324770e0"
+FROZEN_PRODUCER = "8c18d818d580cae81ce7104c52a0e4110fe64401"
+RES524_AUTHORITY = ("design-authority-v1 section 0: original planar execution 9732c84 "
+                    "(ancestor of frozen producer 8c18d818)")
 RES840_REVISION = "2553b36f38bad7307d429d58950b7c6ee61a3afc"
 RES840_SUMMARY = "039e5c13346f3b99f6759e1a8ac8019162e8281ae0a7346c99995065a4f33368"
-TRUTH_FILES = {"reference.json.gz": ("truth-reference", "application/gzip"),
-               "checksums.sha256": ("truth-checksums", "text/plain")}
 
-# Package -> producer expectations. The planar entries require the owner's revision 8c18d818;
-# the RES-840 entries require the qualified replay 2553b36 recorded by the spatial publication.
+PLANAR_RUN = "runs/i3/res524/working/lake-successor-20261128"
+SLACK_RUN = "runs/i3/res524/working/slack-successor-20261128"
+RES840_RUN = "runs/i3/res840/working/lake-2553b36-20261128"
+
 REGISTRY = {
     "827b4359c72a4b01cb30eac6e8edc7767d74ff3e71ed347caa543bdb8df68c98": dict(
-        family="res524", dataset=("res524-planar-development", "3"), case="trial-00000524-0000",
-        run="runs/i3/res524/working/lake-successor-20261128", revision=RES524_REVISION),
+        family="res524", kind="planar", dataset=("res524-planar-development", "3"),
+        case="trial-00000524-0000", run=PLANAR_RUN, revision=RES524_REVISION, authority=RES524_AUTHORITY),
     "9f0b6d0a1237b57d5195f7db372db4e236a2e692cb53b5cccae951e29e5b9c9b": dict(
-        family="res524", dataset=("res524-planar-development", "3"), case="trial-00000524-0002",
-        run="runs/i3/res524/working/lake-successor-20261128", revision=RES524_REVISION),
+        family="res524", kind="planar", dataset=("res524-planar-development", "3"),
+        case="trial-00000524-0002", run=PLANAR_RUN, revision=RES524_REVISION, authority=RES524_AUTHORITY),
     "bd2bd8c0561b95b7ee6654dfff93bdaa347d0dbff0e5de9cd71e91d589668cf4": dict(
-        family="res524", dataset=("res524-planar-development", "3"), case="trial-00000524-0001",
-        run="runs/i3/res524/working/lake-successor-20261128", revision=RES524_REVISION),
+        family="res524", kind="planar", dataset=("res524-planar-development", "3"),
+        case="trial-00000524-0001", run=PLANAR_RUN, revision=RES524_REVISION, authority=RES524_AUTHORITY),
     "bce24d2c4bfd046933d6f51435e0c702034054a63f47c6f46d109a3b49e8d3c6": dict(
-        family="res524", dataset=("res524-slack-negative", "2"), case="trial-00000525-0000",
-        run="runs/i3/res524/working/slack-successor-20261128", revision=RES524_REVISION),
+        family="res524", kind="slack", dataset=("res524-slack-negative", "2"),
+        case="trial-00000525-0000", run=SLACK_RUN, revision=RES524_REVISION, authority=RES524_AUTHORITY),
     "ea5349b737029766bcb1d3f04b73282d2c7ad1f2233b9dab0f7cacd49010a51e": dict(
         family="res840", dataset=("res840-spatial-hold", "1"), case="nominal_0p3s_red_window",
-        run="runs/i3/res840/working/lake-2553b36-20261128", revision=RES840_REVISION, summary=RES840_SUMMARY),
+        run=RES840_RUN, revision=RES840_REVISION, summary=RES840_SUMMARY),
     "bff17ec38dc1c049514860a879c88c800c4bde93625b5e7bed184c4b95e2abc6": dict(
         family="res840", dataset=("res840-spatial-hold", "1"), case="bar_push_40N_50ms",
-        run="runs/i3/res840/working/lake-2553b36-20261128", revision=RES840_REVISION, summary=RES840_SUMMARY),
+        run=RES840_RUN, revision=RES840_REVISION, summary=RES840_SUMMARY),
     "19759f46e6ce60f4b75e84d10a7b2fccabb830a2f339f891a16ef36d9e537d45": dict(
         family="res840", dataset=("res840-spatial-hold", "1"), case="pelvis_push_60N_100ms",
-        run="runs/i3/res840/working/lake-2553b36-20261128", revision=RES840_REVISION, summary=RES840_SUMMARY),
+        run=RES840_RUN, revision=RES840_REVISION, summary=RES840_SUMMARY),
     "02b17a33c1cc610eb6ed2a32ce74499428831bc41573a8a1798c157e9e8c7508": dict(
         family="res840", dataset=("res840-spatial-hold", "1"), case="finger_release_at_1s",
-        run="runs/i3/res840/working/lake-2553b36-20261128", revision=RES840_REVISION, summary=RES840_SUMMARY),
+        run=RES840_RUN, revision=RES840_REVISION, summary=RES840_SUMMARY),
 }
 
 
@@ -81,14 +97,22 @@ def regular_file(path):
 
 
 def read_json(path):
-    data = read_bytes(regular_file(path))
-    return json.loads(data)
+    return json.loads(read_bytes(regular_file(path)))
+
+
+def file_digest(path):
+    return fingerprint(regular_file(path))
 
 
 @lru_cache(maxsize=None)
 def git_tree(revision):
     return subprocess.check_output(["git", "-C", str(REPO), "rev-parse", f"{revision}^{{tree}}"],
                                    text=True).strip()
+
+
+def git_is_ancestor(ancestor, descendant):
+    return subprocess.run(["git", "-C", str(REPO), "merge-base", "--is-ancestor", ancestor, descendant],
+                          check=False).returncode == 0
 
 
 @lru_cache(maxsize=None)
@@ -108,24 +132,72 @@ def replica_inventory(root):
     return inventory
 
 
+def namespace_inventory(root, names):
+    """Files under the named top-level namespaces only, as {relative path: digest and size}."""
+    inventory = {}
+    for name in names:
+        folders = [guarded(root / name)]
+        while folders:
+            for path in folders.pop().iterdir():
+                path = guarded(path)
+                if path.is_dir():
+                    folders.append(path)
+                else:
+                    sha, size = fingerprint(regular_file(path))
+                    inventory[path.relative_to(root).as_posix()] = {"sha256": sha, "bytes": size}
+    return inventory
+
+
+def files_under(folder):
+    """Relative posix paths of every regular file under a folder, with links refused."""
+    folder = guarded(folder)
+    found = []
+    folders = [folder]
+    while folders:
+        for path in folders.pop().iterdir():
+            path = guarded(path)
+            if path.is_dir():
+                folders.append(path)
+            else:
+                regular_file(path)
+                found.append(path.relative_to(folder).as_posix())
+    return sorted(found)
+
+
+def truth_listing(truth, roles):
+    """Flat, closed TRUTH directory sealed by checksums.sha256 (lines: '<sha>  <name>').
+
+    Returns {name: (role, media_type, sha256, bytes)} for every file, including the checksum listing.
+    """
+    truth = guarded(truth)
+    actual = {path.name for path in truth.iterdir()}
+    require(all(not guarded(truth / name).is_dir() for name in actual), "TRUTH_DIRECTORY_UNEXPECTED")
+    listing = read_bytes(regular_file(truth / "checksums.sha256")).decode("ascii")
+    sealed = {}
+    for line in listing.splitlines():
+        value, separator, name = line.partition("  ")
+        require(separator and is_hex(value, 64) and name not in sealed and name != "checksums.sha256"
+                and name in roles, "TRUTH_CHECKSUM_LINE_REFUSED")
+        sealed[name] = value
+    require(actual == set(sealed) | {"checksums.sha256"}, "TRUTH_INVENTORY_MISMATCH")
+    require(listing == "".join(f"{sealed[name]}  {name}\n" for name in sorted(sealed)), "TRUTH_LISTING_NOT_CANONICAL")
+    result = {}
+    for name in sorted(actual):
+        role, media_type = roles[name] if name in roles else ("truth-checksums", "text/plain")
+        sha, size = file_digest(truth / name)
+        if name != "checksums.sha256":
+            require(sha == sealed[name], f"TRUTH_CHECKSUM_MISMATCH: {name}")
+        result[name] = (role, media_type, sha, size)
+    return result
+
+
 def replica_path(replica, case, artifact_path):
     zone, rest = artifact_path.split("/", 1)
     require(zone in ("SOURCE", "DIAGNOSTICS"), f"unexpected package artifact zone: {artifact_path}")
     return replica / zone / case / rest
 
 
-def producer_chain(lake, package_id, entry, producer_root):
-    """Verify the producer chain for one package and return its catalog and source file map."""
-    dataset_id, version = entry["dataset"]
-    package = lake.get_package(dataset_id, version, package_id)
-    receipt_sha = package["generation_receipt"]
-    receipt = read_record(lake.root / "catalog/publications" / f"{receipt_sha}.json", "GenerationReceipt")
-    require(receipt["acquisition_id"] == package["acquisition_id"], "receipt acquisition mismatch")
-    require(receipt["producer_commit"] == entry["revision"],
-            f"PRODUCER_REVISION_MISMATCH recorded={receipt['producer_commit']} required={entry['revision']}")
-    require(receipt["producer_tree"] == git_tree(entry["revision"]), "PRODUCER_TREE_MISMATCH")
-    require(entry["family"] == "res840", "PRODUCER_LAYOUT_NOT_IMPLEMENTED: only the RES-840 layout is verified")
-
+def chain_res840(lake, package_id, package, receipt_sha, receipt, entry, producer_root):
     run = guarded(producer_root / entry["run"])
     summary_path = regular_file(run / "summary.json")
     summary_sha = fingerprint(summary_path)[0]
@@ -142,7 +214,7 @@ def producer_chain(lake, package_id, entry, producer_root):
             == summary["inventory_sha256"], "REPLAY_INVENTORY_MISMATCH")
 
     case = entry["case"]
-    manifest_sha = fingerprint(regular_file(replica_a / "SOURCE" / case / "manifest.json"))[0]
+    manifest_sha = file_digest(replica_a / "SOURCE" / case / "manifest.json")[0]
     manifest = read_json(replica_a / "SOURCE" / case / "manifest.json")
     require(manifest["case_id"] == case, "CASE_IDENTITY_MISMATCH")
     require(receipt["acquisition_id"] == f"res840-{case}-{manifest_sha[:16]}", "ACQUISITION_IDENTITY_MISMATCH")
@@ -155,44 +227,157 @@ def producer_chain(lake, package_id, entry, producer_root):
         require(fingerprint(source) == (item["sha256"], item["bytes"]), f"package artifact mismatch: {item['path']}")
 
     truth = replica_a / "TRUTH" / case
-    names = {path.name for path in guarded(truth).iterdir()}
-    require(names == set(TRUTH_FILES), "TRUTH inventory mismatch")
+    require({path.name for path in guarded(truth).iterdir()} == set(TRUTH_840), "TRUTH inventory mismatch")
     listing = read_bytes(regular_file(truth / "checksums.sha256")).decode("ascii")
     reference_sha, reference_bytes = fingerprint(regular_file(truth / "reference.json.gz"))
     require(listing == f"{reference_sha}  reference.json.gz\n", "TRUTH checksum listing mismatch")
     files = []
-    for name, (role, media_type) in sorted(TRUTH_FILES.items()):
-        source = regular_file(truth / name)
-        sha, size = fingerprint(source)
-        require(replica_inventory(replica_b)[f"TRUTH/{case}/{name}"] == {"sha256": sha, "bytes": size},
-                f"TRUTH replica mismatch: {name}")
+    for name, (role, media_type) in sorted(TRUTH_840.items()):
+        sha, size = file_digest(truth / name)
+        require(inventory[f"TRUTH/{case}/{name}"] == {"sha256": sha, "bytes": size}, f"TRUTH replica mismatch: {name}")
         files.append(dict(role=role, original_relative_path=f"TRUTH/{case}/{name}",
                           sha256=sha, bytes=size, media_type=media_type))
-        sources[f"TRUTH/{case}/{name}"] = source
+        sources[f"TRUTH/{case}/{name}"] = regular_file(truth / name)
 
     catalog = dict(
         kind=CATALOG_KIND, schema_version=VERSION, package_id=package_id,
-        dataset=dict(id=dataset_id, version=version), case_id=case, acquisition_id=package["acquisition_id"],
-        producer_revision=entry["revision"],
+        dataset=dict(id=entry["dataset"][0], version=entry["dataset"][1]), case_id=case,
+        acquisition_id=package["acquisition_id"], producer_revision=entry["revision"],
         producer_run=dict(id=entry["run"], receipts=dict(
             generation_receipt=receipt_sha, replay_summary=summary_sha,
-            verification_a=fingerprint(regular_file(run / "verification-a.json"))[0],
-            verification_b=fingerprint(regular_file(run / "verification-b.json"))[0])),
+            verification_a=file_digest(run / "verification-a.json")[0],
+            verification_b=file_digest(run / "verification-b.json")[0])),
         source_manifest_sha256=manifest_sha, generation_receipt_sha256=receipt_sha, files=files,
     )
     return catalog, sources
 
 
+def chain_res524(lake, package_id, package, receipt_sha, receipt, entry, producer_root):
+    run = guarded(producer_root / entry["run"])
+    case = entry["case"]
+    replicas = {name: guarded(run / f"replica-{name}") for name in ("a", "b")}
+    executions = {}
+    for name in ("a", "b"):
+        record = read_json(run / f"execution-{name}.json")
+        require(record["replica"] == name and record["generator_commit"] == entry["revision"]
+                and record["generator_tree"] == receipt["producer_tree"], "EXECUTION_IDENTITY_MISMATCH")
+        require(file_digest(replicas[name] / "run.json")[0] == record["run_sha256"], "EXECUTION_RUN_DIGEST_MISMATCH")
+        require(file_digest(replicas[name] / "inventory.json")[0] == record["inventory_sha256"],
+                "EXECUTION_INVENTORY_DIGEST_MISMATCH")
+        require(file_digest(run / f"verification-{name}.json")[0] == record["verification_sha256"],
+                "EXECUTION_VERIFICATION_DIGEST_MISMATCH")
+        executions[name] = record
+    first, second = executions["a"], executions["b"]
+    require(first["execution_id"] != second["execution_id"]
+            and all(first[key] == second[key] for key in ("runtime", "executables", "launcher_sha256")),
+            "EXECUTION_REPLICAS_MISMATCH")
+    require(read_json(run / "verification-a.json") == read_json(run / "verification-b.json"),
+            "VERIFICATION_REPLAY_MISMATCH")
+    require(receipt["execution_id"] == first["execution_id"]
+            and receipt["acquisition_id"] == f"{first['execution_id']}-{case}", "EXECUTION_ACQUISITION_MISMATCH")
+
+    namespaces = ("SOURCE", "DIAGNOSTICS", "TRUTH")
+    inventories = {name: namespace_inventory(replicas[name], namespaces) for name in ("a", "b")}
+    require(inventories["a"] == inventories["b"], "REPLICA_INVENTORY_MISMATCH")
+    flat = {path: item["sha256"] for path, item in inventories["a"].items()}
+    for name in ("a", "b"):
+        require(read_json(replicas[name] / "inventory.json") == flat, "REPLICA_INVENTORY_RECORD_MISMATCH")
+
+    cases = {name: {c["case_id"]: c for c in executions[name]["cases"]} for name in ("a", "b")}
+    require(case in cases["a"] and case in cases["b"], "EXECUTION_CASE_MISSING")
+    manifest_sha = file_digest(replicas["a"] / "SOURCE" / case / "manifest.json")[0]
+    truth_sha = file_digest(replicas["a"] / "TRUTH" / case / "checksums.sha256")[0]
+    for name in ("a", "b"):
+        require(cases[name][case]["source_manifest_sha256"] == manifest_sha, "EXECUTION_SOURCE_BINDING_MISMATCH")
+        require(cases[name][case]["truth_inventory_sha256"] == truth_sha, "EXECUTION_TRUTH_BINDING_MISMATCH")
+
+    # Expected package artifacts: the replica SOURCE and capture files, plus the disposition witness
+    # regenerated by the publisher from the sealed handoff (planar) or from the case (slack).
+    expected = {}
+    for rel in files_under(replicas["a"] / "SOURCE" / case):
+        expected[f"SOURCE/{rel}"] = regular_file(replicas["a"] / "SOURCE" / case / rel)
+    expected["DIAGNOSTICS/capture_authority.json"] = regular_file(
+        replicas["a"] / "DIAGNOSTICS" / case / "capture_authority.json")
+    witness = None
+    if entry["kind"] == "slack":
+        witness = ("DIAGNOSTICS/slack_refusal.json", canonical({
+            "source_manifest_sha256": manifest_sha, "status": SLACK_REFUSAL,
+            "refusal": "SLACK_CABLE_VERTICAL_RECONSTRUCTION_REFUSED"}))
+    else:
+        handoff = read_json(run / "consumer" / "handoff.json")
+        handoff_case = {c["case_id"]: c for c in handoff["cases"]}[case]
+        require(handoff_case["source_manifest_sha256"] == manifest_sha, "HANDOFF_SOURCE_BINDING_MISMATCH")
+        if handoff_case["geometry_witness"] is not None:
+            require(handoff_case["geometry_witness"]["source_manifest_sha256"] == manifest_sha,
+                    "WITNESS_SOURCE_BINDING_MISMATCH")
+            witness = ("DIAGNOSTICS/geometry_witness.json", canonical(handoff_case["geometry_witness"]))
+    artifacts = {item["path"]: item for item in package["artifacts"]}
+    expected_paths = set(expected) | ({witness[0]} if witness else set())
+    require(set(artifacts) == expected_paths, "PACKAGE_ARTIFACT_SET_MISMATCH")
+    sources = {}
+    for path, item in artifacts.items():
+        if witness and path == witness[0]:
+            require((digest(witness[1]), len(witness[1])) == (item["sha256"], item["bytes"]),
+                    f"witness mismatch: {path}")
+            continue
+        source = expected[path]
+        require(fingerprint(source) == (item["sha256"], item["bytes"]), f"package artifact mismatch: {path}")
+
+    truth_roles = truth_listing(replicas["a"] / "TRUTH" / case, TRUTH_524)
+    truth_b = truth_listing(replicas["b"] / "TRUTH" / case, TRUTH_524)
+    require({k: v[2:] for k, v in truth_b.items()} == {k: v[2:] for k, v in truth_roles.items()},
+            "TRUTH_REPLICA_DISAGREEMENT")
+    files = []
+    for name, (role, media_type, sha, size) in sorted(truth_roles.items()):
+        files.append(dict(role=role, original_relative_path=f"TRUTH/{case}/{name}",
+                          sha256=sha, bytes=size, media_type=media_type))
+        sources[f"TRUTH/{case}/{name}"] = regular_file(replicas["a"] / "TRUTH" / case / name)
+
+    catalog = dict(
+        kind=CATALOG_KIND, schema_version=VERSION, package_id=package_id,
+        dataset=dict(id=entry["dataset"][0], version=entry["dataset"][1]), case_id=case,
+        acquisition_id=package["acquisition_id"], producer_revision=entry["revision"],
+        producer_revision_authority=entry["authority"],
+        producer_run=dict(id=entry["run"], receipts=dict(
+            generation_receipt=receipt_sha, execution_a=file_digest(run / "execution-a.json")[0],
+            execution_b=file_digest(run / "execution-b.json")[0],
+            verification_a=file_digest(run / "verification-a.json")[0],
+            verification_b=file_digest(run / "verification-b.json")[0])),
+        source_manifest_sha256=manifest_sha, generation_receipt_sha256=receipt_sha, files=files,
+    )
+    return catalog, sources
+
+
+def producer_chain(lake, package_id, entry, producer_root):
+    """Verify the producer chain for one package and return its catalog and source file map."""
+    dataset_id, version = entry["dataset"]
+    package = lake.get_package(dataset_id, version, package_id)
+    receipt_sha = package["generation_receipt"]
+    receipt = read_record(lake.root / "catalog/publications" / f"{receipt_sha}.json", "GenerationReceipt")
+    require(receipt["acquisition_id"] == package["acquisition_id"], "receipt acquisition mismatch")
+    require(receipt["producer_commit"] == entry["revision"],
+            f"PRODUCER_REVISION_MISMATCH recorded={receipt['producer_commit']} required={entry['revision']}")
+    require(receipt["producer_tree"] == git_tree(entry["revision"]), "PRODUCER_TREE_MISMATCH")
+    if entry["family"] == "res524":
+        require(git_is_ancestor(entry["revision"], FROZEN_PRODUCER), "FROZEN_PRODUCER_ANCESTRY_MISMATCH")
+        return chain_res524(lake, package_id, package, receipt_sha, receipt, entry, Path(producer_root))
+    return chain_res840(lake, package_id, package, receipt_sha, receipt, entry, Path(producer_root))
+
+
 def validate_catalog(catalog, package_id):
-    require(isinstance(catalog, dict) and catalog.keys() == CATALOG_FIELDS, "catalog fields mismatch")
+    require(isinstance(catalog, dict) and CATALOG_FIELDS <= catalog.keys()
+            <= CATALOG_FIELDS | {AUTHORITY_FIELD}, "catalog fields mismatch")
     require(catalog["kind"] == CATALOG_KIND and catalog["schema_version"] == VERSION
             and catalog["package_id"] == package_id, "catalog identity mismatch")
+    if AUTHORITY_FIELD in catalog:
+        require(isinstance(catalog[AUTHORITY_FIELD], str) and catalog[AUTHORITY_FIELD], "invalid producer authority")
     require(set(catalog["dataset"]) == {"id", "version"}, "catalog dataset fields mismatch")
     for key in ("id", "version"):
         segments(catalog["dataset"][key])
     require(is_hex(catalog["producer_revision"], 40), "invalid producer revision")
     run = catalog["producer_run"]
-    require(set(run) == {"id", "receipts"} and set(run["receipts"]) == RECEIPT_FIELDS, "producer run fields")
+    require(set(run) == {"id", "receipts"} and set(run["receipts"]) in (RES840_RECEIPTS, RES524_RECEIPTS),
+            "producer run fields")
     require(all(is_hex(value, 64) for value in run["receipts"].values()), "invalid producer receipt digest")
     for key in ("source_manifest_sha256", "generation_receipt_sha256"):
         require(is_hex(catalog[key], 64), f"invalid {key}")
