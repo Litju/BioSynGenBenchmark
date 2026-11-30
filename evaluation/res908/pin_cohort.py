@@ -6,15 +6,16 @@ Usage (from the worktree root):
 
 LOG.jsonl has one JSON object per line, one per package, with exactly these fields:
     package_id, attempt_id, source_manifest_sha256, consumer_revision, native_build,
-    image_id, projection_id, projection_policy
+    image_id, projection_id (per package), projection_policy (dict, cohort-shared)
 
 Validation (all must hold, else nothing is written and the exit status is 1):
   - exactly the eight spec packages, each once; no extra package; attempt ids unique
   - attempt_id starts with plate2bar-, and is not listed in any SUPERSESSION index
   - source_manifest_sha256 equals the spec's SOURCE manifest digest for that package
   - consumer_revision is a 40-hex value different from the superseded 17437d00 head
-  - consumer_revision, native_build, image_id, projection_id and projection_policy are identical across the cohort
-    and are not placeholders
+  - consumer_revision, native_build, image_id and projection_policy are identical across the cohort (projection_policy
+    compared in canonical JSON form) and are not placeholders
+  - projection_id is not required to be shared: it is pinned per case and must not be a placeholder
 
 The pins file is a pure function of the rules spec and the log bytes; running twice gives identical files.
 Phase A and Phase B re-verify the pins against the published bundles; pin_cohort does not do that check.
@@ -32,8 +33,8 @@ from . import evaluate_v2 as E2
 HERE = Path(__file__).resolve().parent
 SPEC_PATH = HERE / "spec-v2.json"
 SUPERSEDED_HEAD = "17437d0078a1b64e47f39c0cd757beeba9435180"
-PIN_FIELDS = ("consumer_revision", "native_build", "image_id", "projection_id", "projection_policy")
-LOG_FIELDS = frozenset({"package_id", "attempt_id", "source_manifest_sha256", *PIN_FIELDS})
+COHORT_PIN_FIELDS = ("consumer_revision", "native_build", "image_id", "projection_policy")
+LOG_FIELDS = frozenset({"package_id", "attempt_id", "source_manifest_sha256", "projection_id", *COHORT_PIN_FIELDS})
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
@@ -93,12 +94,15 @@ def validate(spec, records, superseded):
             reasons.append("consumer_revision is not a 40-hex commit")
         if rev == SUPERSEDED_HEAD:
             reasons.append("consumer_revision equals the superseded 17437d00 head")
-    for field in PIN_FIELDS:
-        values = {str(r[field]) for r in records}
+    for field in COHORT_PIN_FIELDS:
+        values = {E2.canonical_field(r[field]) for r in records}
         if len(values) != 1:
             reasons.append(f"cohort does not share one {field}")
         if any(not v or v.startswith(E2.PLACEHOLDER) for v in values):
             reasons.append(f"{field} is empty or a placeholder")
+    for rec in records:
+        if not rec["projection_id"] or str(rec["projection_id"]).startswith(E2.PLACEHOLDER):
+            reasons.append(f"{rec['package_id'][:12]}: projection_id is empty or a placeholder")
     return reasons
 
 
@@ -108,13 +112,13 @@ def build_pins(spec, records, log_sha256):
     for case in sorted(spec["cases"], key=lambda c: c["case_key"]):
         rec = by_package[case["package_id"]]
         cases.append({"case_key": case["case_key"], "package_id": case["package_id"],
-                      "consumer_attempt_id": rec["attempt_id"],
+                      "consumer_attempt_id": rec["attempt_id"], "projection_id": rec["projection_id"],
                       "source_manifest_sha256": rec["source_manifest_sha256"]})
     first = records[0]
-    return {"kind": E2.PINS_KIND, "schema": "RES908-COHORT-PINS-2.0",
+    return {"kind": E2.PINS_KIND, "schema": "RES908-COHORT-PINS-2.0", "rules_revision": "2.0.1",
             "spec_rules_sha256": spec["spec_rules_sha256"],
             "publication_log": "cohort-publication-log-v2.jsonl", "publication_log_sha256": log_sha256,
-            "consumer": {f: first[f] for f in PIN_FIELDS}, "cases": cases}
+            "consumer": {f: first[f] for f in COHORT_PIN_FIELDS}, "cases": cases}
 
 
 def _write_atomic(path, data):

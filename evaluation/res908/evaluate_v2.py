@@ -39,8 +39,18 @@ ROLE_TRUTH_REFERENCE = "truth-reference"
 LAKE_ROOT_DEFAULT = "E:/Data/Lake/Biomechanics"
 ISOLATION_KEYS = frozenset({"image_id", "docker_argv_sha256", "probe_summary_sha256", "probe_passed",
                             "native_extension_sha256", "projection_id", "projection_policy"})
-PIN_FIELDS = ("consumer_revision", "native_build", "image_id", "projection_id", "projection_policy")
+# Rules revision 2.0.1: projection_id is pinned per case (each package has its own consumer projection);
+# projection_policy is a dict and is cohort-shared. Dict values are compared in canonical JSON form.
+PIN_FIELDS = ("consumer_revision", "native_build", "image_id", "projection_policy")
+CASE_PIN_FIELDS = ("projection_id",)
 PLACEHOLDER = "PENDING_PUBLICATION"
+
+
+def canonical_field(value):
+    """Canonical text of a pinned value: strings as given, anything else as sorted compact JSON."""
+    if isinstance(value, str):
+        return value
+    return E.canonical_bytes(value).decode("ascii").rstrip("\n")
 # Product code for the slack projection refusal (the producer code is mapped by the correspondence table).
 PRODUCT_PROJECTION_CODES = frozenset({V.SLACK_CODE_CORRESPONDENCE["product_code"]})
 
@@ -115,6 +125,8 @@ def materialize(spec, pins):
     for case in view["cases"]:
         pinned = by_key.get(case["case_key"])
         case["consumer_attempt_id"] = pinned["consumer_attempt_id"] if pinned else PLACEHOLDER + ":" + case["case_key"]
+        for field in CASE_PIN_FIELDS:
+            case[field] = pinned[field] if pinned else PLACEHOLDER + ":" + case["case_key"]
     for field in PIN_FIELDS:
         view["consumer"][field] = pins["consumer"][field]
     view["consumer"]["pin_status"] = "PINNED_PUBLICATION"
@@ -124,9 +136,9 @@ def materialize(spec, pins):
 def pin_problems(spec):
     """Placeholders left in a materialized view. Admission refuses before any bundle is read while any remain."""
     problems = [f"consumer.{f} is a placeholder" for f in PIN_FIELDS
-                if str(spec["consumer"].get(f, "")).startswith("PENDING")]
-    problems += [f"{c['case_key']}: consumer_attempt_id is a placeholder" for c in spec["cases"]
-                 if str(c.get("consumer_attempt_id", "")).startswith("PENDING")]
+                if canonical_field(spec["consumer"].get(f, "")).startswith("PENDING")]
+    problems += [f"{c['case_key']}: {f} is a placeholder" for c in spec["cases"] for f in ("consumer_attempt_id",
+                 *CASE_PIN_FIELDS) if str(c.get(f, "")).startswith("PENDING")]
     return problems
 
 
@@ -188,9 +200,12 @@ def admit_cohort(view, records, superseded):
                 reasons.append(f"{key}: isolation.json has a null identity field")
             if iso["native_extension_sha256"] != rec["native_build"]:
                 reasons.append(f"{key}: isolation native sha differs from the executed native identity")
-            for field in ("image_id", "projection_id", "projection_policy"):
-                if iso[field] != pins[field]:
-                    reasons.append(f"{key}: isolation {field} differs from the pinned publication")
+            if iso["image_id"] != pins["image_id"]:
+                reasons.append(f"{key}: isolation image_id differs from the pinned publication")
+            if iso["projection_id"] != case["projection_id"]:
+                reasons.append(f"{key}: isolation projection_id differs from the pinned case projection")
+            if canonical_field(iso["projection_policy"]) != canonical_field(pins["projection_policy"]):
+                reasons.append(f"{key}: isolation projection_policy differs from the pinned publication")
         if rec["attempt_id"] in superseded:
             reasons.append(f"{key}: attempt {rec['attempt_id']} is superseded "
                            f"({superseded[rec['attempt_id']]['reason_code']})")
@@ -199,9 +214,11 @@ def admit_cohort(view, records, superseded):
     if len(heads) != 1 or len(natives) != 1:
         reasons.append("cohort does not share one consumer head and native build")
     isos = [r["isolation"] for r in records.values() if r.get("isolation") and set(r["isolation"]) == ISOLATION_KEYS]
-    for field in ("image_id", "projection_id", "projection_policy"):
-        if len({i[field] for i in isos}) > 1:
-            reasons.append(f"isolation {field} differs across the cohort")
+    if len({i["image_id"] for i in isos}) > 1:
+        reasons.append("isolation image_id differs across the cohort")
+    if len({canonical_field(i["projection_policy"]) for i in isos}) > 1:
+        reasons.append("isolation projection_policy differs across the cohort")
+    # projection_id is per case by construction and is checked against the case pin above, not across the cohort.
     status = "ADMITTED" if not reasons else "REFUSED_ADMISSION"
     return {"status": status, "reasons": reasons, "consumer_revision": pins["consumer_revision"],
             "native_build": pins["native_build"]}

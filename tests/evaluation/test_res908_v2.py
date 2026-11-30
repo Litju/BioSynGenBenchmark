@@ -183,26 +183,32 @@ class ProtectedGate(unittest.TestCase):
 
 # ------------------------------------------------------------------ admission on materialized pins
 
-def _pins_for(spec, *, native="b" * 64, revision="a" * 40, image="img-1", iso_native=None):
+POLICY = {"policy_schema": "P2B-CONSUMER-PROJECTION-1.2", "key_policy_sha256": "k" * 64}
+
+
+def _pins_for(spec, *, native="b" * 64, revision="a" * 40, image="img-1"):
     cases = [{"case_key": c["case_key"], "package_id": c["package_id"],
               "consumer_attempt_id": "plate2bar-" + c["package_id"][:12] + "-new-0001",
+              "projection_id": "P2B-PROJ-" + c["case_key"],
               "source_manifest_sha256": c["source_manifest"]["sha256"]} for c in spec["cases"]]
     return {"kind": "RES908CohortPins", "spec_rules_sha256": spec["spec_rules_sha256"], "cases": cases,
             "consumer": {"consumer_revision": revision, "native_build": native, "image_id": image,
-                         "projection_id": "P2B-CONSUMER-PROJECTION-1.2", "projection_policy": "pol-1"}}
+                         "projection_policy": POLICY}}
 
 
 ISO = {"image_id": "img-1", "docker_argv_sha256": "d" * 64, "probe_summary_sha256": "p" * 64,
-       "probe_passed": True, "projection_id": "P2B-CONSUMER-PROJECTION-1.2", "projection_policy": "pol-1"}
+       "probe_passed": True}
 
 
 def _records(view, iso=None, revision="a" * 40, native="b" * 64):
+    """Bundle records. projection_id is the case's own pin; projection_policy is the cohort policy."""
     out = {}
     for c in view["cases"]:
+        full = None if iso is None else dict(iso, native_extension_sha256=native,
+                                             projection_id=c["projection_id"], projection_policy=view["consumer"]["projection_policy"])
         out[c["case_key"]] = {"attempt_id": c["consumer_attempt_id"], "package_id": c["package_id"],
                               "source_manifest_sha256": c["source_manifest"]["sha256"],
-                              "consumer_revision": revision, "native_build": native,
-                              "isolation": None if iso is None else dict(iso, native_extension_sha256=native)}
+                              "consumer_revision": revision, "native_build": native, "isolation": full}
     return out
 
 
@@ -230,6 +236,22 @@ class Admission(unittest.TestCase):
         recs = _records(self.view, dict(ISO, image_id="other"))
         self.assertEqual(E2.admit_cohort(self.view, recs, {})["status"], "REFUSED_ADMISSION")
 
+    def test_projection_id_is_per_case_and_policy_is_cohort_shared(self):
+        self.assertEqual(E2.admit_cohort(self.view, _records(self.view, ISO), {})["status"], "ADMITTED")
+        recs = _records(self.view, ISO)
+        recs[self.view["cases"][0]["case_key"]]["isolation"]["projection_id"] = "P2B-PROJ-other"
+        self.assertEqual(E2.admit_cohort(self.view, recs, {})["status"], "REFUSED_ADMISSION")
+        recs = _records(self.view, ISO)
+        recs[self.view["cases"][1]["case_key"]]["isolation"]["projection_policy"] = {"policy_schema": "other"}
+        self.assertEqual(E2.admit_cohort(self.view, recs, {})["status"], "REFUSED_ADMISSION")
+
+    def test_dict_policy_is_compared_canonically(self):
+        recs = _records(self.view, ISO)
+        reordered = {"key_policy_sha256": "k" * 64, "policy_schema": "P2B-CONSUMER-PROJECTION-1.2"}
+        for r in recs.values():
+            r["isolation"]["projection_policy"] = reordered
+        self.assertEqual(E2.admit_cohort(self.view, recs, {})["status"], "ADMITTED")
+
     def test_superseded_attempt_refused(self):
         recs = _records(self.view, ISO)
         first = self.view["cases"][0]["case_key"]
@@ -252,9 +274,9 @@ class Admission(unittest.TestCase):
         pins = {"kind": "RES908CohortPins", "spec_rules_sha256": old["spec_rules_sha256"],
                 "cases": [{"case_key": c["case_key"], "package_id": c["package_id"],
                            "consumer_attempt_id": old_attempts[c["case_key"].split("_")[-1]],
-                           "source_manifest_sha256": c["source_manifest"]["sha256"]} for c in old["cases"]],
+                           "projection_id": "x", "source_manifest_sha256": c["source_manifest"]["sha256"]} for c in old["cases"]],
                 "consumer": {"consumer_revision": "17437d0078a1b64e47f39c0cd757beeba9435180",
-                             "native_build": "x", "image_id": "x", "projection_id": "x", "projection_policy": "x"}}
+                             "native_build": "x", "image_id": "x", "projection_policy": POLICY}}
         view = E2.materialize(old, pins)
         adapter = E2.ConsumerAdapterV2({c["case_key"]: c["consumer_attempt_id"] for c in view["cases"]},
                                        {c["case_key"]: 1 for c in view["cases"]})

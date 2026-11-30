@@ -19,12 +19,15 @@ LAKE = Path(E2.LAKE_ROOT_DEFAULT)
 SUPERSEDED = "plate2bar-6b53c71ad8f9-60a16491-dbc7623342ad"
 
 
+POLICY = {"policy_schema": "P2B-CONSUMER-PROJECTION-1.2", "key_policy_sha256": "k" * 64}
+
+
 def _log_records(spec, *, revision="a" * 40, native="b" * 64):
     return [{"package_id": c["package_id"],
              "attempt_id": "plate2bar-" + c["package_id"][:12] + "-" + revision[:8] + "-0001",
              "source_manifest_sha256": c["source_manifest"]["sha256"],
              "consumer_revision": revision, "native_build": native, "image_id": "img-final",
-             "projection_id": "P2B-CONSUMER-PROJECTION-1.2", "projection_policy": "pol-final"}
+             "projection_id": "P2B-PROJ-" + c["package_id"][:12], "projection_policy": POLICY}
             for c in spec["cases"]]
 
 
@@ -62,6 +65,9 @@ class PinCohort(unittest.TestCase):
                             sha_path=self.dir / "cohort-pins-v2.sha256", log_path=self.dir / "cohort-publication-log-v2.jsonl")
         self.assertEqual(pins["spec_rules_sha256"], self.spec["spec_rules_sha256"])
         self.assertEqual(pins["consumer"]["consumer_revision"], "a" * 40)
+        self.assertEqual(pins["consumer"]["projection_policy"], POLICY)
+        self.assertNotIn("projection_id", pins["consumer"])
+        self.assertEqual(len({c["projection_id"] for c in pins["cases"]}), len(pins["cases"]))
         view = E2.materialize(self.spec, pins)
         self.assertTrue(all(not c["consumer_attempt_id"].startswith("PENDING") for c in view["cases"]))
         self.assertEqual(E2.rules_digest(self.spec), self.spec["spec_rules_sha256"])
@@ -89,6 +95,10 @@ class PinCohort(unittest.TestCase):
             "not a commit": _log_records(self.spec, revision="xyz"),
             "mixed native": [dict(r, native_build="c" * 64) if i == 0 else r for i, r in enumerate(recs)],
             "placeholder image": [dict(r, image_id="PENDING_PUBLICATION") for r in recs],
+            "placeholder projection id": [dict(r, projection_id="PENDING_PUBLICATION") if i == 0 else r
+                                          for i, r in enumerate(recs)],
+            "policy differs across cohort": [dict(r, projection_policy={"policy_schema": "other"}) if i == 0 else r
+                                             for i, r in enumerate(recs)],
         }
         before = self._pins_snapshot()
         for name, records in cases.items():
@@ -108,12 +118,13 @@ class PinCohort(unittest.TestCase):
         pins = E2.load_pins(self.spec, pins_path=self.dir / "cohort-pins-v2.json",
                             sha_path=self.dir / "cohort-pins-v2.sha256", log_path=self.dir / "cohort-publication-log-v2.jsonl")
         view = E2.materialize(self.spec, pins)
-        iso = {"image_id": "img-final", "docker_argv_sha256": "d" * 64, "probe_summary_sha256": "p" * 64,
-               "probe_passed": True, "projection_id": "P2B-CONSUMER-PROJECTION-1.2", "projection_policy": "pol-final"}
         recs = {c["case_key"]: {"attempt_id": c["consumer_attempt_id"], "package_id": c["package_id"],
                                 "source_manifest_sha256": c["source_manifest"]["sha256"],
                                 "consumer_revision": "a" * 40, "native_build": "b" * 64,
-                                "isolation": dict(iso, native_extension_sha256="b" * 64)} for c in view["cases"]}
+                                "isolation": {"image_id": "img-final", "docker_argv_sha256": "d" * 64,
+                                              "probe_summary_sha256": "p" * 64, "probe_passed": True,
+                                              "projection_id": c["projection_id"], "projection_policy": POLICY,
+                                              "native_extension_sha256": "b" * 64}} for c in view["cases"]}
         self.assertEqual(E2.admit_cohort(view, recs, E2.load_supersession(LAKE))["status"], "ADMITTED")
 
     def test_pins_refused_when_log_is_altered_after_pinning(self):

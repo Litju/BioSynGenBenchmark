@@ -101,6 +101,11 @@ def build_spec_v2(v1):
            for p in sorted(Path(LAKE_ROOT, "results/plate2bar/SUPERSESSION").glob("*.json"))]
     spec = {
         "schema": "RES908-EVALUATION-SPEC-2.0",
+        "rules_revision": "2.0.1",
+        "superseded_rules_digests": {
+            "2.0": "11b144c57e37ba90b4cd05f89549402d730b6bf9abb4349d80fdbdb0ee188911",
+            "reason": "identity rule defect: projection_id was cohort-shared; corrected to per-case (see ADJUDICATION-v1-to-v2.md, post-freeze identity-rule correction). No tolerance, threshold or expected outcome changed.",
+        },
         "issue": "RES-908",
         "spec_status": "RULES_CANDIDATE_FOR_LEAD_FREEZE",
         "derived_from": {"spec": "spec-v1.json", "spec_sha256": v1["spec_sha256"], "v1_status": "PRESERVED_UNCHANGED"},
@@ -116,10 +121,11 @@ def build_spec_v2(v1):
         "consumer": {"repository": "plate2bar-instrument",
                      "pins_file": "cohort-pins-v2.json", "pins_sha_file": "cohort-pins-v2.sha256",
                      "publication_log": "cohort-publication-log-v2.jsonl",
-                     "rule": "the consumer revision, native build, image, projection id and projection policy are NOT in these rules; they are pinned in cohort-pins-v2.json and verified against the published bundles in Phase A and Phase B"},
+                     "rule": "the consumer revision, native build, image id, the per-case projection id and the cohort projection policy are NOT in these rules; they are pinned in cohort-pins-v2.json and verified against the published bundles in Phase A and Phase B"},
         "cohort_pins": {
-            "fields_not_in_rules": ["cases[].consumer_attempt_id (pinned)", "consumer.consumer_revision", "consumer.native_build",
-                                    "consumer.image_id", "consumer.projection_id", "consumer.projection_policy"],
+            "fields_not_in_rules": ["cases[].consumer_attempt_id (pinned, per case)", "cases[].projection_id (pinned, per case)",
+                                    "consumer.consumer_revision", "consumer.native_build", "consumer.image_id",
+                                    "consumer.projection_policy (cohort-shared dict, canonical JSON comparison)"],
             "rule": "pin_cohort.py writes only cohort-pins-v2.json, its sha file and the publication log copy; it never alters a rule field; the pins are bound to spec_rules_sha256",
         },
         "admission": {
@@ -128,8 +134,8 @@ def build_spec_v2(v1):
                 "the pins file must exist, be bound to spec_rules_sha256, match its sha file, and reference the committed publication log",
                 "pins must be complete: no placeholder for any attempt id or pinned field",
                 "every case: attempt id, package id, SOURCE manifest sha256 (consumption.json original digest) equal the pins and the spec",
-                "one consumer_revision, one native_extension_sha256, one image_id, projection_id and projection_policy across the cohort, equal to the pins",
-                "isolation.json present with exactly image_id, docker_argv_sha256, probe_summary_sha256, probe_passed, native_extension_sha256, projection_id, projection_policy; probe_passed true; native sha equal to native.json",
+                "one consumer_revision, one native_extension_sha256, one image_id and one projection_policy (canonical JSON) across the cohort, equal to the pins; projection_id equal to the case's own pin (per bundle, not cohort-shared)",
+                "isolation.json present with exactly image_id, docker_argv_sha256, probe_summary_sha256, probe_passed, native_extension_sha256, projection_id, projection_policy; probe_passed true; native sha equal to native.json; projection_id equal to the case pin",
                 "no attempt listed as superseded_attempt_id in any results/plate2bar/SUPERSESSION index entry (digest-verified objects)",
             ],
             "supersession_index_files": sup,
