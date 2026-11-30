@@ -206,6 +206,17 @@ def chain_res840(lake, package_id, package, receipt_sha, receipt, entry, produce
     summary = read_json(summary_path)
     require(summary["source"] == {"commit": entry["revision"], "tree": receipt["producer_tree"]},
             "SUMMARY_SOURCE_MISMATCH")
+    # Per-case verifier rows (scripts/verify_spatial_hold_observations.py): both replicas must agree,
+    # the summary must carry the same rows, and this case's row must be PASS with the packaged disposition.
+    report_a = read_json(run / "verification-a.json")
+    report_b = read_json(run / "verification-b.json")
+    require(report_a == report_b, "VERIFICATION_REPLAY_MISMATCH")
+    require(report_a == summary["cases"], "VERIFICATION_SUMMARY_MISMATCH")
+    require(len({row["case"] for row in report_a}) == len(report_a), "VERIFICATION_CASE_DUPLICATED")
+    rows = [row for row in report_a if row["case"] == entry["case"]]
+    require(len(rows) == 1, "VERIFICATION_CASE_MISSING")
+    require(rows[0]["source"] == "PASS" and rows[0]["mechanics"] == package["disposition"],
+            "VERIFICATION_DISPOSITION_MISMATCH")
 
     replica_a, replica_b = guarded(run / "a"), guarded(run / "b")
     inventory = replica_inventory(replica_a)
@@ -475,6 +486,11 @@ def verify_protected_reference(lake_root, package_id):
     require(digest(canonical(package)) == package_id, "package identity mismatch")
     require(catalog["generation_receipt_sha256"] == package["generation_receipt"]
             and catalog["acquisition_id"] == package["acquisition_id"], "catalog package binding mismatch")
+    manifests = [item for item in package["artifacts"] if item["path"] == "SOURCE/manifest.json"]
+    require(len(manifests) == 1 and manifests[0]["sha256"] == catalog["source_manifest_sha256"],
+            "SOURCE_MANIFEST_BINDING_MISMATCH")
+    require(fingerprint(regular_file(lake._zone_object("source", manifests[0]["sha256"])))
+            == (manifests[0]["sha256"], manifests[0]["bytes"]), "SOURCE_MANIFEST_OBJECT_MISMATCH")
     for item in catalog["files"]:
         obj = regular_file(lake._zone_object("protected", item["sha256"]))
         require(fingerprint(obj) == (item["sha256"], item["bytes"]), f"protected object mismatch: {item['role']}")

@@ -3,10 +3,12 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import tempfile
+from unittest import mock
 import unittest
 
-from biosyngen_benchmark.lake import Lake, canonical, digest
+from biosyngen_benchmark.lake import SPEC, VERSION, Lake, canonical, digest
 from scripts import register_protected_reference as steward
 
 
@@ -37,6 +39,10 @@ class ProtectedReferenceTests(unittest.TestCase):
         self.package_id = digest(canonical(self.package))
         package_path = self.lake.root / "source/packages" / f"{self.package_id}.json"
         package_path.write_bytes(canonical(self.package))
+        manifest_artifact = self.package["artifacts"][0]
+        manifest_object = self.lake._zone_object("source", manifest_artifact["sha256"])
+        manifest_object.parent.mkdir(parents=True, exist_ok=True)
+        manifest_object.write_bytes(b'{"synthetic":true}\n')
 
     def write_package(self):
         manifest = b'{"synthetic":true}\n'
@@ -61,7 +67,8 @@ class ProtectedReferenceTests(unittest.TestCase):
                     producer_run=dict(id="runs/synthetic", receipts=dict(
                         generation_receipt="2" * 64, replay_summary="3" * 64,
                         verification_a="4" * 64, verification_b="5" * 64)),
-                    source_manifest_sha256="6" * 64, generation_receipt_sha256=self.package["generation_receipt"],
+                    source_manifest_sha256=self.package["artifacts"][0]["sha256"],
+                    generation_receipt_sha256=self.package["generation_receipt"],
                     files=sorted(files, key=lambda item: item["original_relative_path"]))
 
     def sources(self):
@@ -200,6 +207,147 @@ class ProtectedReferenceTests(unittest.TestCase):
         (truth / "checksums.sha256").write_bytes(f"{'9' * 64}  reference.json\n".encode("ascii"))
         with self.assertRaises(ValueError):
             steward.truth_listing(truth, roles)
+
+
+    def test_verify_refuses_catalog_bound_to_another_source_manifest(self):
+        catalog = self.catalog()
+        catalog["source_manifest_sha256"] = "6" * 64
+        self.commit(catalog)
+        with self.assertRaisesRegex(ValueError, "SOURCE_MANIFEST_BINDING_MISMATCH"):
+            steward.verify_protected_reference(self.lake.root, self.package_id)
+
+
+class ProducerChainTests(unittest.TestCase):
+    """Synthetic RES-840-shaped producer run, published through the real lake publication path."""
+
+    REVISION = "a" * 40
+    TREE = "b" * 40
+    CASE = "synthetic_case"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.lake = Lake(self.root / "lake")
+        self.lake.initialize()
+        self.producer = self.root / "producer"
+        self.run = self.producer / "runs/synthetic"
+        self.patch = mock.patch.object(steward, "git_tree", lambda revision: self.TREE)
+        self.patch.start()
+        self.addCleanup(self.patch.stop)
+
+    def write_replica(self, replica, manifest, drop_truth_entry=False):
+        files = {
+            f"SOURCE/{self.CASE}/manifest.json": manifest,
+            f"SOURCE/{self.CASE}/streams/angle.csv": b"sample_index,time_s\n0,0.0\n",
+            f"DIAGNOSTICS/{self.CASE}/capture_authority.json": b'{"synthetic":true}\n',
+            f"TRUTH/{self.CASE}/reference.json.gz": b"synthetic reference bytes\n",
+        }
+        reference_sha = digest(files[f"TRUTH/{self.CASE}/reference.json.gz"])
+        listing = "" if drop_truth_entry else f"{reference_sha}  reference.json.gz\n"
+        files[f"TRUTH/{self.CASE}/checksums.sha256"] = listing.encode("ascii")
+        for relative, data in files.items():
+            (replica / relative).parent.mkdir(parents=True, exist_ok=True)
+            (replica / relative).write_bytes(data)
+
+    def build(self, *, manifest_in_package=None, drop_truth_entry=False, extra_in_b=False, rows=None):
+        manifest = b'{"case_id": "synthetic_case", "profile_id": "SYNTHETIC"}\n'
+        for replica in ("a", "b"):
+            self.write_replica(self.run / replica, manifest, drop_truth_entry)
+        if extra_in_b:
+            (self.run / "b" / "extra.txt").write_bytes(b"unlisted\n")
+        inventory = {path.relative_to(self.run / "a").as_posix(): digest(path.read_bytes())
+                     for path in (self.run / "a").rglob("*") if path.is_file()}
+        report = rows if rows is not None else [dict(case=self.CASE, source="PASS", mechanics="RECEIVING_HOLD_QUALIFIED")]
+        summary = {"source": {"commit": self.REVISION, "tree": self.TREE}, "platform": "Windows",
+                   "replayed_files": len(inventory), "cases": report,
+                   "inventory_sha256": digest(canonical(inventory))}
+        self.run.mkdir(parents=True, exist_ok=True)
+        (self.run / "summary.json").write_bytes(canonical(summary))
+        for replica in ("a", "b"):
+            (self.run / f"verification-{replica}.json").write_bytes(canonical(report))
+        summary_sha = digest(canonical(summary))
+        # Publish the package from a case view, as the producer publisher does.
+        view = self.root / "view"
+        shutil.copytree(self.run / "a" / "SOURCE" / self.CASE, view / "SOURCE")
+        shutil.copytree(self.run / "a" / "DIAGNOSTICS" / self.CASE, view / "DIAGNOSTICS")
+        if manifest_in_package is not None:
+            (view / "SOURCE/manifest.json").write_bytes(manifest_in_package)
+        artifacts = []
+        for base, prefix in ((view / "SOURCE", "SOURCE/"), (view / "DIAGNOSTICS", "DIAGNOSTICS/")):
+            for path in sorted(p for p in base.rglob("*") if p.is_file()):
+                data = path.read_bytes()
+                artifacts.append(dict(path=prefix + path.relative_to(base).as_posix(), sha256=digest(data),
+                                      bytes=len(data), media_type="application/octet-stream", role="native-source"))
+        artifacts.sort(key=lambda item: item["path"])
+        manifest_sha = digest(manifest)
+        receipt = {name: {"id": "x", "digest": "0" * 64, "revision": "0" * 40}[kind]
+                   for name, kind in SPEC["records"]["GenerationReceipt"].items()}
+        receipt.update(kind="GenerationReceipt", schema_version=VERSION,
+                       execution_id=f"res840-{summary_sha[:24]}", world_id="world-synthetic",
+                       acquisition_id=f"res840-{self.CASE}-{manifest_sha[:16]}",
+                       producer_commit=self.REVISION, producer_tree=self.TREE, configuration=summary_sha,
+                       source_inventory=digest(canonical(artifacts)))
+        receipt_sha = digest(canonical(receipt))
+        package = dict(kind="SourcePackageManifest", schema_version=VERSION,
+                       acquisition_id=receipt["acquisition_id"], profile="BSMB-SPATIAL-HOLD-FORCE-LPT-1.0",
+                       generation_receipt=receipt_sha, disposition="RECEIVING_HOLD_QUALIFIED", artifacts=artifacts)
+        package_sha = digest(canonical(package))
+        dataset = dict(kind="DatasetManifest", schema_version=VERSION, dataset_id="synthetic-spatial",
+                       version="1", packages=[package_sha])
+        self.lake.publish_source(dataset, [(view, package, receipt, receipt_sha)])
+        self.entry = dict(family="res840", dataset=("synthetic-spatial", "1"), case=self.CASE,
+                          run="runs/synthetic", revision=self.REVISION, summary=summary_sha)
+        self.package_id = package_sha
+
+    def chain(self, entry=None):
+        return steward.producer_chain(self.lake, self.package_id, entry or self.entry, self.producer)
+
+    def test_consistent_producer_run_verifies(self):
+        self.build()
+        catalog, sources = self.chain()
+        self.assertEqual(catalog["producer_revision"], self.REVISION)
+        self.assertEqual(sorted(item["role"] for item in catalog["files"]), ["truth-checksums", "truth-reference"])
+        self.assertEqual(set(sources), {f"TRUTH/{self.CASE}/checksums.sha256", f"TRUTH/{self.CASE}/reference.json.gz"})
+
+    def test_wrong_revision_is_refused(self):
+        self.build()
+        entry = dict(self.entry, revision="c" * 40)
+        with self.assertRaisesRegex(ValueError, "PRODUCER_REVISION_MISMATCH"):
+            self.chain(entry)
+
+    def test_wrong_producer_tree_is_refused(self):
+        self.build()
+        with mock.patch.object(steward, "git_tree", lambda revision: "d" * 40):
+            with self.assertRaisesRegex(ValueError, "PRODUCER_TREE_MISMATCH"):
+                self.chain()
+
+    def test_manifest_mismatch_between_package_and_replica_is_refused(self):
+        self.build(manifest_in_package=b'{"case_id": "synthetic_case", "profile_id": "ALTERED"}\n')
+        with self.assertRaisesRegex(ValueError, "SOURCE_MANIFEST_MISMATCH"):
+            self.chain()
+
+    def test_replica_inventory_mismatch_is_refused(self):
+        self.build(extra_in_b=True)
+        with self.assertRaisesRegex(ValueError, "REPLICA_INVENTORY_MISMATCH"):
+            self.chain()
+
+    def test_missing_truth_listing_entry_is_refused(self):
+        self.build(drop_truth_entry=True)
+        with self.assertRaisesRegex(ValueError, "TRUTH checksum listing mismatch"):
+            self.chain()
+
+    def test_verifier_rows_must_agree_with_summary_and_disposition(self):
+        self.build(rows=[dict(case=self.CASE, source="PASS", mechanics="RECEIVING_HOLD_QUALIFIED")])
+        altered = canonical([dict(case=self.CASE, source="PASS", mechanics="NUMERICAL_NOT_QUALIFIED")])
+        (self.run / "verification-b.json").write_bytes(altered)
+        with self.assertRaisesRegex(ValueError, "VERIFICATION_REPLAY_MISMATCH"):
+            self.chain()
+
+    def test_verifier_row_not_pass_is_refused(self):
+        self.build(rows=[dict(case=self.CASE, source="FAIL", mechanics="RECEIVING_HOLD_QUALIFIED")])
+        with self.assertRaisesRegex(ValueError, "VERIFICATION_DISPOSITION_MISMATCH"):
+            self.chain()
 
 
 if __name__ == "__main__":
