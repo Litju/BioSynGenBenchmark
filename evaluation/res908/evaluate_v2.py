@@ -108,6 +108,16 @@ def load_supersession(lake_root):
     return superseded
 
 
+def pin_problems(spec):
+    """Placeholders left in the spec. Admission refuses before any bundle is read while any remain."""
+    problems = [f"consumer.{f} is a placeholder" for f in ("consumer_revision", "native_build", "image_id",
+                                                          "projection_id", "projection_policy")
+                if str(spec["consumer"].get(f, "")).startswith("PENDING")]
+    problems += [f"{c['case_key']}: consumer_attempt_id is a placeholder" for c in spec["cases"]
+                 if c["consumer_attempt_id"].startswith("PENDING")]
+    return problems
+
+
 def admit_cohort(spec, records, superseded):
     """Hard gate (item 7). records: {case_key: dict(attempt_id, package_id, source_manifest_sha256,
     consumer_revision, native_build)} for the final attempt of each case.
@@ -115,7 +125,10 @@ def admit_cohort(spec, records, superseded):
     REFUSED_ADMISSION if any attempt is superseded, the attempt or package id differs from the pinned
     spec, the SOURCE manifest digest differs, or the cohort does not share one consumer head and native build.
     """
-    reasons = []
+    reasons = pin_problems(spec)
+    if reasons:
+        return {"status": "REFUSED_ADMISSION", "reasons": reasons, "consumer_revision": None, "native_build": None}
+    pins = spec["consumer"]
     for case in spec["cases"]:
         key = case["case_key"]
         rec = records.get(key)
@@ -129,6 +142,15 @@ def admit_cohort(spec, records, superseded):
         if rec["source_manifest_sha256"] != case["source_manifest"]["sha256"]:
             reasons.append(f"{key}: SOURCE manifest sha256 differs from consumption.json original digest")
         iso = rec.get("isolation")
+        if rec["consumer_revision"] != pins["consumer_revision"]:
+            reasons.append(f"{key}: consumer revision differs from the pinned publication")
+        if rec["native_build"] != pins["native_build"]:
+            reasons.append(f"{key}: native build differs from the pinned publication")
+        iso = rec.get("isolation")
+        if iso is not None and set(iso) == ISOLATION_KEYS:
+            for field in ("image_id", "projection_id", "projection_policy"):
+                if iso[field] != pins[field]:
+                    reasons.append(f"{key}: isolation {field} differs from the pinned publication")
         if iso is None:
             reasons.append(f"{key}: isolation.json absent")
         elif set(iso) != ISOLATION_KEYS:
@@ -355,6 +377,10 @@ def _cable_a_v2(case, adapter, angle, quantum, theta_w):
 def run_observation_domain_v2(spec, lake_root, adapter):
     """Phase A v2 over the full record. No protected data is read. Returns rows per case plus admission."""
     records = {}
+    problems = pin_problems(spec)
+    if problems:
+        return {"phase": "A_OBSERVATION_DOMAIN_V2", "spec_sha256": spec["spec_sha256"],
+                "admission": {"status": "REFUSED_ADMISSION", "reasons": problems}, "cases": {}}
     try:
         for case in spec["cases"]:
             records[case["case_key"]] = adapter.admission_record(case["case_key"])

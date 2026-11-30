@@ -170,8 +170,9 @@ class SpecCustody(unittest.TestCase):
         self.assertEqual(spec["schema"], "RES908-EVALUATION-SPEC-2.0")
         self.assertEqual(spec["derived_from"]["spec_sha256"], E.load_spec()["spec_sha256"])
         self.assertEqual(len(spec["cases"]), 8)
+        self.assertEqual(spec["consumer"]["pin_status"], "UNPINNED_PENDING_PUBLICATION")
         for case in spec["cases"]:
-            self.assertTrue(case["consumer_attempt_id"].startswith("plate2bar-"))
+            self.assertTrue(case["consumer_attempt_id"].startswith("PENDING_PUBLICATION:"))
             self.assertIn(["SCOPE_NOT_ADMITTED", "COUPLED_MECHANICS"], case["expected_refusals"])
 
     def test_tampered_spec_refused(self):
@@ -370,7 +371,33 @@ class Publication(unittest.TestCase):
                 E2.readback_evaluation(root, "res908v2-test", receipt_bytes, spec_bytes, b"other")
 
 
+OLD_ATTEMPTS = {  # the v1-era 17437d00 attempts present in the lake (not the final cohort)
+    "827b4359": "plate2bar-68b937d411bd-17437d00-2a86e2946802",
+    "9f0b6d0a": "plate2bar-775d6ccc9310-17437d00-a6c7d469f24f",
+    "bce24d2c": "plate2bar-1bafa0c37939-17437d00-7c23481943e1",
+    "bd2bd8c0": "plate2bar-6b9df927a286-17437d00-bcd7fb8870e8",
+    "ea5349b7": "plate2bar-e226e5f3ab4e-17437d00-28b356818851",
+    "bff17ec3": "plate2bar-e80210d1da95-17437d00-041ca2e1e01b",
+    "19759f46": "plate2bar-bf0047ed8081-17437d00-4b59fa6017c3",
+    "02b17a33": "plate2bar-73ce66cf8b20-17437d00-073a1e0b11b9",
+}
+
+
+def _pinned_spec(spec, iso=True):
+    """In-memory pinned copy of the spec for admission tests (no file is written)."""
+    import copy
+    out = copy.deepcopy(spec)
+    for case in out["cases"]:
+        case["consumer_attempt_id"] = "plate2bar-" + case["package_id"][:12] + "-new-0001"
+    out["consumer"].update(consumer_revision="r" * 40, native_build="n" * 64, image_id="img-1",
+                           projection_id="P2B-CONSUMER-PROJECTION-1.2", projection_policy="pol-1")
+    return out
+
+
 class Admission(unittest.TestCase):
+    ISO = {"image_id": "img-1", "docker_argv_sha256": "d" * 64, "probe_summary_sha256": "p" * 64,
+           "probe_passed": True, "projection_id": "P2B-CONSUMER-PROJECTION-1.2", "projection_policy": "pol-1"}
+
     def _records(self, spec, iso=None):
         recs = {}
         for c in spec["cases"]:
@@ -380,11 +407,15 @@ class Admission(unittest.TestCase):
                                    "isolation": None if iso is None else dict(iso, native_extension_sha256="n" * 64)}
         return recs
 
-    ISO = {"image_id": "img-1", "docker_argv_sha256": "d" * 64, "probe_summary_sha256": "p" * 64,
-           "probe_passed": True, "projection_id": "P2B-CONSUMER-PROJECTION-1.2", "projection_policy": "pol-1"}
+    def test_placeholder_spec_refused_before_any_bundle(self):
+        spec, _ = E2.load_spec_v2()
+        result = E2.admit_cohort(spec, {}, {})
+        self.assertEqual(result["status"], "REFUSED_ADMISSION")
+        self.assertTrue(any("placeholder" in r for r in result["reasons"]))
+        self.assertEqual(E2.run_observation_domain_v2(spec, LAKE, None)["admission"]["status"], "REFUSED_ADMISSION")
 
     def test_isolation_required_and_complete(self):
-        spec, _ = E2.load_spec_v2()
+        spec = _pinned_spec(E2.load_spec_v2()[0])
         self.assertEqual(E2.admit_cohort(spec, self._records(spec), {})["status"], "REFUSED_ADMISSION")
         result = E2.admit_cohort(spec, self._records(spec, self.ISO), {})
         self.assertEqual(result["status"], "ADMITTED", result["reasons"])
@@ -393,15 +424,25 @@ class Admission(unittest.TestCase):
         missing_key = {k: v for k, v in self.ISO.items() if k != "image_id"}
         self.assertEqual(E2.admit_cohort(spec, self._records(spec, missing_key), {})["status"], "REFUSED_ADMISSION")
 
+    def test_pinned_revision_and_image_must_match(self):
+        spec = _pinned_spec(E2.load_spec_v2()[0])
+        recs = self._records(spec, self.ISO)
+        recs[spec["cases"][0]["case_key"]]["consumer_revision"] = "z" * 40
+        self.assertEqual(E2.admit_cohort(spec, recs, {})["status"], "REFUSED_ADMISSION")
+
     @unittest.skipUnless(LAKE.exists(), "lake not present")
-    def test_public_bundles_refused_until_isolation_json_exists(self):
+    def test_v1_era_bundles_refused_for_missing_isolation_json(self):
         spec, _ = E2.load_spec_v2()
-        superseded = E2.load_supersession(LAKE)
-        self.assertIn("plate2bar-6b53c71ad8f9-60a16491-dbc7623342ad", superseded)
-        adapter = E2.ConsumerAdapterV2({c["case_key"]: c["consumer_attempt_id"] for c in spec["cases"]},
-                                       {c["case_key"]: 1 for c in spec["cases"]})
-        records = {c["case_key"]: adapter.admission_record(c["case_key"]) for c in spec["cases"]}
-        result = E2.admit_cohort(spec, records, superseded)
+        import copy
+        old = copy.deepcopy(spec)
+        for case in old["cases"]:
+            case["consumer_attempt_id"] = OLD_ATTEMPTS[case["case_key"].split("_")[-1]]
+        old["consumer"].update(consumer_revision="17437d0078a1b64e47f39c0cd757beeba9435180",
+                               native_build="x", image_id="x", projection_id="x", projection_policy="x")
+        adapter = E2.ConsumerAdapterV2({c["case_key"]: c["consumer_attempt_id"] for c in old["cases"]},
+                                       {c["case_key"]: 1 for c in old["cases"]})
+        records = {c["case_key"]: adapter.admission_record(c["case_key"]) for c in old["cases"]}
+        result = E2.admit_cohort(old, records, E2.load_supersession(LAKE))
         self.assertEqual(result["status"], "REFUSED_ADMISSION")
         self.assertTrue(any("isolation.json absent" in r for r in result["reasons"]))
 

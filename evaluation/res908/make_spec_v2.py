@@ -56,11 +56,14 @@ PROTOCOL_EVIDENCE = {
 SUPERSESSION_DIR = Path(LAKE_ROOT) / "results/plate2bar/SUPERSESSION"
 
 
-def _attempt_for(package_id):
-    for key, attempt in PINNED_ATTEMPTS.items():
-        if package_id.startswith(key):
-            return attempt
-    raise KeyError(package_id)
+PENDING = "PENDING_PUBLICATION"
+# Steward catalog field producer_revision (design authority: 9732c84 for the four RES-524 planar packages,
+# 2553b36 for the RES-840 spatial replay). Recorded as evidence, not used as a consumer pin.
+PRODUCER_REVISION_BY_KIND = {
+    "PLANAR_CONSTRAINED_GUIDE": "9732c84", "PLANAR_CONSTRAINED_GUIDE_JITTER": "9732c84",
+    "PLANAR_CABLE_TAUT": "9732c84", "PLANAR_CABLE_SLACK": "9732c84",
+    "SPATIAL_HOLD": "2553b36", "SPATIAL_RELEASE": "2553b36",
+}
 
 
 def _case_flags(case):
@@ -68,6 +71,63 @@ def _case_flags(case):
     return dict(spatial=kind in ("SPATIAL_HOLD", "SPATIAL_RELEASE"),
                 jitter=kind == "PLANAR_CONSTRAINED_GUIDE_JITTER",
                 slack=kind == "PLANAR_CABLE_SLACK")
+
+
+TOLERANCES_V2 = {
+    "EXACT": {"applies_to": "refusal codes and pairs, dispositions, identities, admission pins",
+              "formula": "string equality"},
+    "T_A_CLOCK_V2": {
+        "applies_to": "A CLOCK_IDENT_A: endpoint nominal, polygon, beta interval, B_fit and B_total components",
+        "derivation": "nominal, polygon vertices and the beta interval are exact rationals from the binary64 capture edges, so they are compared exactly. Consumer binary64 B_fit and B_total are upper bounds rounded toward +inf; allowance 16u relative above exact. The beta binary64 interval may be wider than exact and must contain it. The relative map is not physical SI time.",
+        "formula": "nominal_alpha, nominal_beta: num/den exact equality with endpoint-derived values; polygon vertex set (beta, alpha) num/den exact equality; beta: num/den exact equality, or binary64 pair with lo <= beta_min and hi >= beta_max; for each window end e in {lo, hi}: B_fit_exact(e) <= B_fit_c(e) <= B_fit_exact(e)(1+16u) + 2^-1022, and B_total_c(e)(1+16u) >= B_fit_c + B_model_c + B_sample_c + B_num_c; max_bound_s == max(B_total_c(lo), B_total_c(hi)); declared window inside the SOURCE LPT time range"},
+    "T_A_CABLE_NOMINAL_CLAMPED_V1": {
+        "applies_to": "A CABLE_NOMINAL_CLAMPED_POLAR_V1 dz_i = L_i cos(clamp(theta_i,0,pi)) - L_0 cos(clamp(theta_0,0,pi))",
+        "derivation": "cosine in binary64 has error <= 2u; product and subtraction add about 3u per term; exact enclosure midpoints have error below 2^-79. The clamp to PI_HI changes cos by under 1e-28.",
+        "formula": "|dz_c - dz_r| <= 4e-15*(L_i + L_0) + 4*u*|dz_r| per sample; zero sample exactly 0 with interval [0,0]"},
+    "T_A_CABLE_INTERVAL_V2": {
+        "applies_to": "A CABLE_INTERVAL, approved model L in [max(0, ell - q/2), ell + q], theta window [max(0, th-w), min(pi, th+w)]",
+        "derivation": "containment is one-sided (soundness). Narrower-than-exact consumer intervals fail; wider intervals pass and are reported as width ratio.",
+        "formula": "lo_c <= lo_r + tol and hi_c >= hi_r - tol, tol = 4e-15*(L_i+L_0) + 4*u*max(|lo_r|,|hi_r|)"},
+    "T_A_GUIDE_ATTACHMENT": {"applies_to": "A GUIDE_ATTACHMENT_DISPLACEMENT, d_i - d_0 (frame UP)",
+                             "derivation": "one subtraction with rounding u|result|; factor 4 is margin.",
+                             "formula": "|d_c - (d_src_i - d_src_0)| <= 4*u*(|d_src_i| + |d_src_0|)"},
+    "T_A_MEAN": {"applies_to": "A FORCE_STATS mean per channel (left, right, total)",
+                 "derivation": "naive binary64 summation of n terms gives at most n^2 u max|x| before division by n.",
+                 "formula": "|mean_c - mean_r| <= 2*n*u*max_i|x_i|"},
+    "T_A_PEAK": {"applies_to": "A FORCE_STATS peak = max_i |x_i|", "derivation": "each consumer sample is within u|x_i| of exact; max is 1-Lipschitz in sup norm.",
+                 "formula": "|peak_c - peak_r| <= 2*u*max_i|x_i|"},
+    "T_A_INTEGRAL": {"applies_to": "A FORCE_STATS trapezoid integral on native timebase, N s",
+                     "derivation": "summation rounding of n+2 operations; dt representation error 2u*T_max per term.",
+                     "formula": "|I_c - I_r| <= (n+2)*u*sum_k|tau_k| + 2*n*u*T_max*max|x|, tau_k = dt_k*(x_k+x_{k+1})/2"},
+    "T_A_SAMPLE": {"applies_to": "A raw sample identity FORCE and LPT", "derivation": "pass-through of stored values.",
+                   "formula": "exact equality of binary64 values parsed from the SOURCE CSV text"},
+    "T_A_IDENTITY_RECORD": {"applies_to": "A observation identity records recomputed from SOURCE",
+                            "formula": "sample_index first/last/count and gap count exact; canonical binary64 SHA-256 of time and channel columns exact (canonical_binary64_sha256 reimplemented from plate2bar serialization.py)"},
+    "T_B_CLOCK": {"applies_to": "B CLOCK_CONTAINMENT: consumer relative map vs TRUE relative map (protected)",
+                  "derivation": "the protected device clocks define the true relative LPT->FORCE map. The verdict uses the relative map only; physical-time comparison is INFORMATIONAL_NOT_CLAIMED.",
+                  "formula": "for every LPT native sample x in the declared window: y_true(x) = oF + rF*(x - oL)/rL, rate r = 1 + drift_ppm*1e-6; require |(alpha_c + beta_c*x) - y_true(x)| <= B_total_c, exact Fraction arithmetic, no inflation"},
+    "T_B_FORCE_MEAN_STAT": {
+        "applies_to": "B FORCE_STATS_B_MODEL mean, per plate and total, against MODEL_REFERENCE_NOISELESS_V1 (spatial only)",
+        "derivation": "STATISTICAL. Producer noise is independent per sample and per channel after the filter, so the mean of n samples has SD sigma/sqrt(n); the two plates are independent, so the total has sqrt(sL^2+sR^2). Quantization is round-to-nearest, at most step/2 per sample and channel. Model-discrepancy allowance is 0 because both sides use the same model. Labelled STATISTICAL; k = 4.",
+        "formula": "|mean_c - mean_model| <= 4*sigma_eff/sqrt(n) + step_eff/2 + 0; left/right: sigma_eff = sigma, step_eff = step; total: sigma_eff = sqrt(sL^2+sR^2), step_eff = 2*step; sigma = SOURCE force.noise_sd_n (0.15 N); step = 5000/32768 N"},
+    "T_B_FORCE_PEAK_STAT": {
+        "applies_to": "B FORCE_STATS_B_MODEL peak, per plate and total (spatial only)",
+        "derivation": "STATISTICAL. |max|y_k| - max|r_k|| <= max_k|noise_k + quant_k| over the same n instants; a union bound over n two-sided Gaussian tails gives failure probability at most 1e-3.",
+        "formula": "|peak_c - peak_model| <= z*sigma_eff + step_eff/2 + 0, z = Phi^-1(1 - 1e-3/(2n)); sigma_eff and step_eff as T_B_FORCE_MEAN_STAT"},
+    "T_B_FORCE_INTEGRAL_STAT": {
+        "applies_to": "B FORCE_STATS_B_MODEL trapezoid integral on the native (nominal) grid, per plate and total (spatial only)",
+        "derivation": "STATISTICAL. The integral is a linear combination of independent noise terms, so its SD is sigma_eff*sqrt(sum w_k^2). Labelled NOMINAL_GRID_NOT_PHYSICAL_TIME.",
+        "formula": "|I_c - I_model| <= 4*sigma_eff*sqrt(sum_k w_k^2) + (step_eff/2)*sum_k w_k + 0, w_k = native trapezoid weights; sigma_eff and step_eff as T_B_FORCE_MEAN_STAT"},
+    "T_B_INFORMATIONAL_DISCREPANCY": {
+        "applies_to": "INSTRUMENT_MODEL_DISCREPANCY_INFORMATIONAL: model minus latent load (spatial only)",
+        "derivation": "reported for context. Never a verdict and never used in any threshold.",
+        "formula": "report only: mean and integral differences per plate and total"},
+    "T_B_EVENT": {"applies_to": "B EVENT_BRACKET (guide and jitter events, when emitted)",
+                  "formula": "reference instant inside the consumer bracket [start, stop]; units must be declared before comparison"},
+    "T_B_PROJECTION": {"applies_to": "B CABLE_CONTAINMENT, protected attachment vertical displacement",
+                       "derivation": "v_i is the protected attachment height relative to the protected height at the first sample, from linear interpolation of protected frames (normalizer, truth_normalizer.py). No discrepancy allowance.",
+                       "formula": "lo_i <= v_i <= hi_i for every SOURCE sample index i (binary); report containment fraction, max violation, width min/median/max"},
+}
 
 
 def build_spec_v2(v1):
@@ -81,7 +141,8 @@ def build_spec_v2(v1):
             "kind": case["kind"],
             "package_id": pkg,
             "dataset": case["dataset"],
-            "consumer_attempt_id": _attempt_for(pkg),
+            "consumer_attempt_id": f"{PENDING}:{pkg}",
+            "producer_revision": PRODUCER_REVISION_BY_KIND[case["kind"]],
             "acquisition_id": case["acquisition_id"],
             "identity": case["identity"],
             "source_manifest": case["source_manifest"],
@@ -110,12 +171,18 @@ def build_spec_v2(v1):
         "claim_statement": v1["claim_statement"],
         "not_claimed": v1["not_claimed"],
         "comparison_classes": v1["comparison_classes"],
-        "producer": v1["producer"],
-        "consumer": {"repository": "plate2bar-instrument", "consumer_revision": CONSUMER_REVISION,
-                     "native_build": "single identity required across the cohort, first record is not authority",
-                     "image_identity": "NOT_PRESENT_IN_CURRENT_BUNDLES: no image digest key found; not gated"},
+        "producer": {"repository": "BioSynGenBenchmark",
+                     "revision_by_package_kind": PRODUCER_REVISION_BY_KIND,
+                     "revision_source": "steward catalog field producer_revision (lead message, 2026-11-30)",
+                     "v1_superseded_revision": v1["producer"]["revision"]},
+        "consumer": {"repository": "plate2bar-instrument", "pin_status": "UNPINNED_" + PENDING,
+                     "pinned_by": "evaluation/res908/pin_cohort.py --publication-log <jsonl>",
+                     "consumer_revision": PENDING, "native_build": PENDING, "image_id": PENDING,
+                     "projection_id": PENDING, "projection_policy": PENDING,
+                     "superseded_cohort": "the 17437d00 attempts of the v1-era cohort are not pinned; the final cohort is a new publication"},
         "admission": {
             "status_on_failure": "REFUSED_ADMISSION",
+            "pin_rule": "every cases[].consumer_attempt_id and consumer.{consumer_revision, native_build, image_id, projection_id, projection_policy} must be a publication value (not PENDING_PUBLICATION); otherwise REFUSED_ADMISSION before any bundle is read",
             "rules": [
                 "exact pinned attempt id per case (cases[].consumer_attempt_id)",
                 "package id equal to cases[].package_id",
@@ -132,7 +199,10 @@ def build_spec_v2(v1):
         "clock_a": {
             "algorithm": "CLOCK_A_V2_ENDPOINT_NOMINAL",
             "nominal": "beta_n=(y3-y0)/(x3-x0), alpha_n=y0-beta_n*x0 (exact), x = LPT-native capture edges, y = FORCE-native capture edges, fit edges 0 and 3",
-            "polygon": v1["clock_a"]["algorithm"],
+            "polygon": ("Feasible polygon of (alpha, beta): fit-edge halfspaces alpha + beta(x_i - e) <= y_i + e and "
+                        "alpha + beta(x_i + e) >= y_i - e, beta in [(1-p)/(1+p), (1+p)/(1-p)] with p = 1e-3, "
+                        "|alpha| <= 3600(1+beta_max). Vertices by pairwise line intersections in exact rationals. "
+                        "Held-out edges admitted only if the joint halfspaces keep a feasible vertex."),
             "B_fit": "max over feasible polygon vertices (alpha,beta) of |(alpha-alpha_n)+(beta-beta_n)x| at both declared LPT window ends (convex, ends suffice)",
             "checks": [
                 "consumer nominal_alpha and nominal_beta (num/den) equal the exact endpoint-derived values",
@@ -242,7 +312,7 @@ def build_spec_v2(v1):
         },
         "blindness_disclosure": "The guide (827b4359) clock B comparison is not blind with respect to producer clock parameters. The public SOURCE manifests of the planar packages contain producer drift and offset parameters (synchronization.stream_mappings.{force,lpt}.offset_s and drift_scale), and the planar operator_notes contain the front-end noise_sd and filter cutoff. The consumer does not see these after projection 1.2, per the lead's statement, but they remain in the public SOURCE packages. Not a blind benchmark.",
         "known_development_controls": "The eight packages are known development controls of manufactured producer models. They are not a blind benchmark, population validation, biological validation, real paired force/LPT validation, or physical/measurement (C2+) evidence.",
-        "tolerances": {k: v for k, v in v1["tolerances"].items()},
+        "tolerances": TOLERANCES_V2,
         "status_vocabulary": v1["status_vocabulary"] + ["REFUSED_ADMISSION", "REFUSED_PROTECTED_CUSTODY", "STATISTICAL"],
         "report_metrics": v1["report_metrics"] + ["containment_fraction", "width_ratio", "statistical_margin"],
         "phase_separation_note": "Phase A (observation domain, no protected time) and Phase B (protected physical-time window) are reported separately.",
