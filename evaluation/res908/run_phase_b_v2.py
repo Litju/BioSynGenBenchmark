@@ -17,6 +17,7 @@ from . import evaluate as E
 from . import evaluate_v2 as E2
 from . import references as R
 from . import references_v2 as V
+from . import truth_normalizer as TN
 
 HERE = Path(__file__).resolve().parent
 RESULTS = HERE / "results-v2"
@@ -28,49 +29,48 @@ def _lpt_window(lpt_times, lo, hi):
 
 
 def run_case(case, adapter, lake_root, ref):
-    """Protected comparisons for one case. ref is the normalized reference (see evaluate_v2.normalized_reference)."""
+    """Protected comparisons for one case, on the normalized reference. Rows whose label is not COMPARABLE
+    are reported with their label and no statistic. Cable truth is indexed by SOURCE sample_index."""
     key, rows = case["case_key"], {}
     streams = E2.source_streams(lake_root, case)
-    manifest = E.load_source_manifest(lake_root, case["source_manifest"])
-    lpt_times = streams["lpt"]["time_s"] if "lpt" in streams else []
-    force = streams.get("force")
+    labels = ref["comparability"]
+    lpt_src = streams["lpt"]["sample_index"] if "lpt" in streams else []
+    lpt_times_src = streams["lpt"]["time_s"] if "lpt" in streams else []
 
-    # Clock B: true relative map inside B_total over the declared LPT window (both ends are samples in window)
     try:
         comp = adapter.clock_components(key)
-        window = _lpt_window(lpt_times, comp["window"][0], comp["window"][1])
-        rows["CLOCK_CONTAINMENT_B"] = E2.clock_containment_b(
-            {"nominal_alpha": comp["nominal_alpha"], "nominal_beta": comp["nominal_beta"]},
-            comp["max_bound_s"], window, ref["clocks"])
+        if labels["CLOCK_CONTAINMENT_B"] != TN.COMPARABLE:
+            rows["CLOCK_CONTAINMENT_B"] = {"status": labels["CLOCK_CONTAINMENT_B"]}
+        else:
+            window = _lpt_window(lpt_times_src, comp["window"][0], comp["window"][1])
+            rows["CLOCK_CONTAINMENT_B"] = E2.clock_containment_b(
+                {"nominal_alpha": comp["nominal_alpha"], "nominal_beta": comp["nominal_beta"]},
+                comp["max_bound_s"], window, ref["clocks"])
     except E.NotEmitted as exc:
         rows["CLOCK_CONTAINMENT_B"] = {"status": "NOT_EMITTED", "reason": str(exc)}
 
-    # FORCE statistical B over the full record (both plates and total)
-    if force is not None:
-        if case["kind"] in ("SPATIAL_HOLD", "SPATIAL_RELEASE"):
-            sigma = {"left": manifest["force"]["noise_sd_n"], "right": manifest["force"]["noise_sd_n"]}
-        else:
-            sigma = ref["force_noise_sd_n"]
-        stats = adapter.force_statistics(key)
-        rows["FORCE_STATS_B"] = E2.force_stats_b(stats, ref["force_reference"], force["time_s"], sigma, FORCE_STEP_N)
+    if ref["force_model"]["status"] != TN.COMPARABLE:
+        rows["FORCE_STATS_B_MODEL"] = {"status": ref["force_model"]["status"], "reason": ref["force_model"]["reason"]}
+    else:
+        rows["FORCE_STATS_B_MODEL"] = {"status": "NOT_IMPLEMENTED_FOR_KIND"}
 
-    # Cable containment per sample (full record), and the pre-release window for the release case
-    try:
-        intervals = adapter.cable_intervals(key)
-        if isinstance(intervals, dict):
-            rows["CABLE_CONTAINMENT_B"] = {"status": "NOT_EMITTED", "reason": "typed refusal, no vertical payload"}
-        else:
-            rows["CABLE_CONTAINMENT_B"] = E2.cable_containment_b(intervals, ref["cable_true_dz_m"])
-            if case.get("release_window"):
-                window = V.select_prerelease_window(ref["force_true_sample_times_s"], ref["release_time_s"])
-                rows["CABLE_CONTAINMENT_B_PRE_RELEASE"] = E2.cable_containment_b(
-                    intervals, ref["cable_true_dz_m"], window=window)
-                rows["FORCE_STATS_B_PRE_RELEASE"] = {"status": "NOT_EMITTED",
-                                                     "reason": "consumer emits full-window statistics only"}
-    except E.NotEmitted as exc:
-        rows["CABLE_CONTAINMENT_B"] = {"status": "NOT_EMITTED", "reason": str(exc)}
+    if labels["CABLE_CONTAINMENT_B"] != TN.COMPARABLE:
+        rows["CABLE_CONTAINMENT_B"] = {"status": labels["CABLE_CONTAINMENT_B"]}
+    else:
+        try:
+            intervals = adapter.cable_intervals(key)
+            if isinstance(intervals, dict):
+                rows["CABLE_CONTAINMENT_B"] = {"status": "NOT_APPLICABLE", "reason": "typed refusal, no vertical payload"}
+            else:
+                truth = [ref["cable_dz_true_m"][s] for s in lpt_src]
+                rows["CABLE_CONTAINMENT_B"] = E2.cable_containment_b(intervals, truth)
+                if ref.get("release_time_s") is not None:
+                    times = [ref["lpt_true_times_s"][s] for s in lpt_src]
+                    window = V.select_prerelease_window(times, ref["release_time_s"])
+                    rows["CABLE_CONTAINMENT_B_PRE_RELEASE"] = E2.cable_containment_b(intervals, truth, window=window)
+        except E.NotEmitted as exc:
+            rows["CABLE_CONTAINMENT_B"] = {"status": "NOT_EMITTED", "reason": str(exc)}
 
-    # Event brackets: compared only if emitted
     rows["EVENT_BRACKET_B"] = E2.event_brackets_b(adapter.event_brackets(key))
     return rows
 
@@ -85,7 +85,9 @@ def run(spec, spec_file_sha256, lake_root, adapter, bsg_root, python, evaluator_
         key = case["case_key"]
         try:
             loaded = E2.load_protected_reference(lake_root, case["package_id"], kind=case["kind"])
-            ref = E2.normalize_writer_document(case["kind"], E2.truth_reference_document(loaded))
+            sha = case["source_manifest"]["sha256"]
+            source_manifest = (Path(lake_root) / "source/objects/sha256" / sha[:2] / sha).read_bytes()
+            ref = E2.normalize_writer_document(case["kind"], loaded, source_manifest)
         except (E2.ProtectedReferenceRefused, E2.ProtectedReferenceIncomplete) as exc:
             outcomes["cases"][key] = {"status": "BLOCKED_PROTECTED_REFERENCE", "reason": str(exc)}
             continue

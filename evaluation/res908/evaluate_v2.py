@@ -23,6 +23,7 @@ from pathlib import Path
 from . import evaluate as E
 from . import references as R
 from . import references_v2 as V
+from . import truth_normalizer as TN
 from .consumer_bundles import LakeConsumerResultAdapter
 
 HERE = Path(__file__).resolve().parent
@@ -127,12 +128,29 @@ def admit_cohort(spec, records, superseded):
             reasons.append(f"{key}: package id differs from the pinned spec")
         if rec["source_manifest_sha256"] != case["source_manifest"]["sha256"]:
             reasons.append(f"{key}: SOURCE manifest sha256 differs from consumption.json original digest")
+        iso = rec.get("isolation")
+        if iso is None:
+            reasons.append(f"{key}: isolation.json absent")
+        elif set(iso) != ISOLATION_KEYS:
+            reasons.append(f"{key}: isolation.json keys differ from the required set")
+        else:
+            if iso["probe_passed"] is not True:
+                reasons.append(f"{key}: restriction probe did not pass")
+            if any(iso[k] is None for k in ISOLATION_KEYS):
+                reasons.append(f"{key}: isolation.json has a null identity field")
+            if iso["native_extension_sha256"] != rec["native_build"]:
+                reasons.append(f"{key}: isolation native sha differs from the executed native identity")
         if rec["attempt_id"] in superseded:
             reasons.append(f"{key}: attempt {rec['attempt_id']} is superseded ({superseded[rec['attempt_id']]['reason_code']})")
     heads = {r["consumer_revision"] for r in records.values()}
     natives = {r["native_build"] for r in records.values()}
     if len(heads) != 1 or len(natives) != 1:
         reasons.append("cohort does not share one consumer head and native build")
+    isos = [r["isolation"] for r in records.values()
+            if r.get("isolation") and set(r["isolation"]) == ISOLATION_KEYS]
+    for field in ("image_id", "projection_id", "projection_policy"):
+        if len({i[field] for i in isos}) > 1:
+            reasons.append(f"isolation {field} differs across the cohort")
     status = "ADMITTED" if not reasons else "REFUSED_ADMISSION"
     return {"status": status, "reasons": reasons,
             "consumer_revision": heads.pop() if len(heads) == 1 else None,
@@ -140,6 +158,10 @@ def admit_cohort(spec, records, superseded):
 
 
 # ------------------------------------------------------------- adapter v2
+
+ISOLATION_KEYS = frozenset({"image_id", "docker_argv_sha256", "probe_summary_sha256", "probe_passed",
+                            "native_extension_sha256", "projection_id", "projection_policy"})
+
 
 class ConsumerAdapterV2(LakeConsumerResultAdapter):
     """Extraction-only extension of the v1 lake adapter. Copies emitted values; never computes them."""
@@ -152,9 +174,10 @@ class ConsumerAdapterV2(LakeConsumerResultAdapter):
         for item in consumption.get("declared_inputs", []):
             if item.get("path") == "SOURCE/manifest.json":
                 source_sha = item["original_sha256"]
+        isolation = b.read("isolation.json") if b.has("isolation.json") else None
         return {"attempt_id": b.attempt_id, "package_id": b.package, "source_manifest_sha256": source_sha,
                 "consumer_revision": consumption["effective_configuration"]["consumer_revision"],
-                "native_build": native["native_extension_sha256"]}
+                "native_build": native["native_extension_sha256"], "isolation": isolation}
 
     def clock_components(self, case_key):
         """Receipt components for the two LPT window ends (binary64, consumer upper bounds)."""
@@ -436,7 +459,8 @@ def load_protected_reference(lake_root, package_id, kind=None):
                               item["bytes"], item["role"])
         if item["role"] in files:
             raise ProtectedReferenceRefused(f"duplicate catalog role {item['role']}")
-        files[item["role"]] = {"bytes": data, "sha256": item["sha256"], "media_type": item["media_type"]}
+        files[item["role"]] = {"name": item["original_relative_path"], "bytes": data, "sha256": item["sha256"],
+                               "media_type": item["media_type"]}
     if kind is not None:
         missing = [r for r in ROLES_BY_KIND[kind] if r not in files]
         if missing:
@@ -470,14 +494,12 @@ def truth_reference_document(loaded):
     return json.loads(raw.decode("utf-8"))
 
 
-def normalize_writer_document(kind, doc):
-    """Map a writer document to the normalized comparison inputs. NOT YET DERIVED.
-
-    Layouts must be taken from the producer writer code (planar: biosyngen/i2/paired_export.py,
-    spatial: scripts/export_spatial_hold_observations.py) and reviewed before this mapping exists.
-    Until then Phase B refuses to compare, rather than guessing key names.
-    """
-    raise ProtectedReferenceIncomplete(f"{kind}: writer-layout normalizer not derived and reviewed yet")
+def normalize_writer_document(kind, loaded, source_manifest=None):
+    """Normalize the verified catalog roles with the versioned truth normalizer (truth_normalizer.py)."""
+    try:
+        return TN.normalize_reference(kind, loaded["files"], source_manifest)
+    except TN.NormalizationRefused as exc:
+        raise ProtectedReferenceIncomplete(f"{kind}: {exc}") from exc
 
 
 def normalized_from_document(doc):

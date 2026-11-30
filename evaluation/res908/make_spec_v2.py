@@ -12,6 +12,7 @@ from pathlib import Path
 
 from . import evaluate as E
 from . import references_v2 as V
+from . import truth_normalizer as TN
 
 HERE = Path(__file__).resolve().parent
 V1_PATH = HERE / "spec-v1.json"
@@ -95,6 +96,8 @@ def build_spec_v2(v1):
                 "consumption.json declared_inputs SOURCE/manifest.json original_sha256 equal to cases[].source_manifest.sha256",
                 "no attempt listed as superseded_attempt_id in any results/plate2bar/SUPERSESSION index entry",
                 "one consumer_revision and one native_extension_sha256 across all 8 cases",
+                "isolation.json present in every bundle with exactly the keys image_id, docker_argv_sha256, probe_summary_sha256, probe_passed, native_extension_sha256, projection_id, projection_policy; probe_passed true; native_extension_sha256 equal to the executed native.json identity; one image_id, projection_id and projection_policy across the cohort",
+                "absent or incomplete isolation.json FAILS admission (REFUSED_ADMISSION); no case is evaluated",
             ],
             "supersession_index_files": sup,
         },
@@ -137,7 +140,7 @@ def build_spec_v2(v1):
         "force_b": {
             "noise_model": "per-sample independent Gaussian noise added AFTER the causal Butterworth filter, per channel, then ADC round-to-nearest (biosyngen/spatial/force_acquisition.py; biosyngen/i2/instruments.py and i1/instruments.py noise after filter)",
             "sigma_n": {"spatial": "SOURCE force.noise_sd_n = 0.15 N per channel (public)",
-                        "planar": "noise_sd[c] * force_noise_scale, output FZ is channel c=1 (base 1.5 N); per-case scale is NOT in SOURCE and comes from the normalized protected reference"},
+                        "planar": "SOURCE operator_notes force_front_end noise_sd (paired_export.py:291), output FZ is channel 1; public, not protected"},
             "reference": "noiseless filtered model evaluated at the same true acquisition instants as the observed samples",
             "model_discrepancy_allowance_N": "0. The reference shares the observed sample instants, so no interpolation or timing mismatch enters any statistic. Stated as a derived zero, not a tuned value.",
             "mean": "|mean_consumer - mean_ref| <= 4*sigma_eff/sqrt(n) + step/2 (+ allowance); total: sigma_eff = sqrt(sigma_L^2+sigma_R^2), step_eff = 2*step",
@@ -172,7 +175,10 @@ def build_spec_v2(v1):
             "selection": "by role name only; every role listed for the kind must be present, else refused",
             "producer_revision": "catalog field: 9732c84 for the four RES-524 packages (design authority), 2553b36 replay for RES-840 (steward registration)",
             "loading_rule": "the evaluator loads protected references ONLY through this index -> catalog -> object chain with hash verification; any mismatch refuses the case",
-            "writer_layout": "the truth-reference document is interpreted ONLY by a normalizer derived from producer writer code and reviewed before freeze; until then Phase B refuses to compare (ProtectedReferenceIncomplete)",
+            "normalizer": {"id": TN.NORMALIZER_ID, "version": TN.NORMALIZER_VERSION,
+                           "writer_code_refs": TN.WRITER_CODE_REFS,
+                           "comparability_by_kind": TN.COMPARABILITY,
+                           "rule": "Phase B compares only comparisons labelled COMPARABLE; every other label is reported, never computed"},
             "receipt_binding": "EvaluationReceipt.protected_reference = catalog_sha256",
         },
         "phase_gate": {
@@ -195,7 +201,7 @@ def build_spec_v2(v1):
             ],
             "extraction": "adapter methods raise NotEmitted until a bundle carries the key; no value is computed from consumer data",
         },
-        "blindness_disclosure": "The guide (827b4359) clock B comparison is not blind with respect to producer clock parameters that were visible in historical manifests (planar SOURCE synchronization.stream_mappings.*.drift_scale is present in the public SOURCE manifest). The evaluated attempts were produced from projections that did not carry them. Not a blind benchmark.",
+        "blindness_disclosure": "The guide (827b4359) clock B comparison is not blind with respect to producer clock parameters. The public SOURCE manifests of the planar packages contain producer drift and offset parameters (synchronization.stream_mappings.{force,lpt}.offset_s and drift_scale), and the planar operator_notes contain the front-end noise_sd and filter cutoff. The consumer does not see these after projection 1.2, per the lead's statement, but they remain in the public SOURCE packages. Not a blind benchmark.",
         "known_development_controls": "The eight packages are known development controls of manufactured producer models. They are not a blind benchmark, population validation, biological validation, real paired force/LPT validation, or physical/measurement (C2+) evidence.",
         "tolerances": {k: v for k, v in v1["tolerances"].items()},
         "status_vocabulary": v1["status_vocabulary"] + ["REFUSED_ADMISSION", "REFUSED_PROTECTED_CUSTODY", "STATISTICAL"],

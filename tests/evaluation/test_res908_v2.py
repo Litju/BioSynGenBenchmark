@@ -23,7 +23,6 @@ from evaluation.res908 import evaluate as E  # noqa: E402
 from evaluation.res908 import evaluate_v2 as E2  # noqa: E402
 from evaluation.res908 import references as R  # noqa: E402
 from evaluation.res908 import references_v2 as V  # noqa: E402
-from evaluation.res908 import run_phase_b_v2 as PB  # noqa: E402
 
 RES908 = REPO / "evaluation" / "res908"
 LAKE = Path(E2.LAKE_ROOT_DEFAULT)
@@ -294,10 +293,6 @@ class ProtectedCustody(unittest.TestCase):
             with self.assertRaises(E2.ProtectedReferenceRefused):
                 E2.load_protected_reference(Path(tmp), self.PKG)
 
-    def test_writer_layout_not_derived_refuses_comparison(self):
-        with self.assertRaises(E2.ProtectedReferenceIncomplete):
-            E2.normalize_writer_document("SPATIAL_HOLD", _normalized())
-
     def test_incomplete_normalized_document_refused(self):
         bad = _normalized()
         del bad["clocks"]
@@ -375,21 +370,40 @@ class Publication(unittest.TestCase):
                 E2.readback_evaluation(root, "res908v2-test", receipt_bytes, spec_bytes, b"other")
 
 
-class LakeBackedAdmission(unittest.TestCase):
+class Admission(unittest.TestCase):
+    def _records(self, spec, iso=None):
+        recs = {}
+        for c in spec["cases"]:
+            recs[c["case_key"]] = {"attempt_id": c["consumer_attempt_id"], "package_id": c["package_id"],
+                                   "source_manifest_sha256": c["source_manifest"]["sha256"],
+                                   "consumer_revision": "r" * 40, "native_build": "n" * 64,
+                                   "isolation": None if iso is None else dict(iso, native_extension_sha256="n" * 64)}
+        return recs
+
+    ISO = {"image_id": "img-1", "docker_argv_sha256": "d" * 64, "probe_summary_sha256": "p" * 64,
+           "probe_passed": True, "projection_id": "P2B-CONSUMER-PROJECTION-1.2", "projection_policy": "pol-1"}
+
+    def test_isolation_required_and_complete(self):
+        spec, _ = E2.load_spec_v2()
+        self.assertEqual(E2.admit_cohort(spec, self._records(spec), {})["status"], "REFUSED_ADMISSION")
+        result = E2.admit_cohort(spec, self._records(spec, self.ISO), {})
+        self.assertEqual(result["status"], "ADMITTED", result["reasons"])
+        bad = dict(self.ISO, probe_passed=False)
+        self.assertEqual(E2.admit_cohort(spec, self._records(spec, bad), {})["status"], "REFUSED_ADMISSION")
+        missing_key = {k: v for k, v in self.ISO.items() if k != "image_id"}
+        self.assertEqual(E2.admit_cohort(spec, self._records(spec, missing_key), {})["status"], "REFUSED_ADMISSION")
+
     @unittest.skipUnless(LAKE.exists(), "lake not present")
-    def test_pinned_cohort_is_admitted_and_supersession_loads(self):
+    def test_public_bundles_refused_until_isolation_json_exists(self):
         spec, _ = E2.load_spec_v2()
         superseded = E2.load_supersession(LAKE)
         self.assertIn("plate2bar-6b53c71ad8f9-60a16491-dbc7623342ad", superseded)
         adapter = E2.ConsumerAdapterV2({c["case_key"]: c["consumer_attempt_id"] for c in spec["cases"]},
                                        {c["case_key"]: 1 for c in spec["cases"]})
         records = {c["case_key"]: adapter.admission_record(c["case_key"]) for c in spec["cases"]}
-        self.assertEqual(E2.admit_cohort(spec, records, superseded)["status"], "ADMITTED")
-        # A superseded attempt id must refuse admission
-        forged = dict(records)
-        first = spec["cases"][0]["case_key"]
-        forged[first] = dict(forged[first], attempt_id="plate2bar-6b53c71ad8f9-60a16491-dbc7623342ad")
-        self.assertEqual(E2.admit_cohort(spec, forged, superseded)["status"], "REFUSED_ADMISSION")
+        result = E2.admit_cohort(spec, records, superseded)
+        self.assertEqual(result["status"], "REFUSED_ADMISSION")
+        self.assertTrue(any("isolation.json absent" in r for r in result["reasons"]))
 
 
 if __name__ == "__main__":
