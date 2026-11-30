@@ -1,0 +1,14 @@
+{
+    "kind":  "RES908PostEvaluationCorrection",
+    "version":  "1.0",
+    "case_key":  "slack_bce24d2c",
+    "frozen_spec_file_sha256":  "2b88c2b6ccd9f6a368a8fb17503a3596d15aec5be812bf2d82a5feda6c7a1941",
+    "frozen_rules_sha256":  "0fb838a8a6ac7571441f5e590f8ecd2343db6e89a226235e47888e1bc6a777ea",
+    "cohort_pins_sha256":  "68dc80e1cff4f32d07bbcde317d74d4ade428dde941e94b7a19633e370179908",
+    "supersedes_execution_id":  "res908v2-slack_bce24d2c-2b88c2b6ccd9-r2-08d554869f0e",
+    "historical_receipt_sha256":  "8c11f8d64628924d03a849ede9df752f3baf1e807967d3fa784eb54519c008c5",
+    "row":  "SLACK_EVIDENCE_A",
+    "producer_code":  "SLACK_CABLE_VERTICAL_RECONSTRUCTION_REFUSED",
+    "product_code":  "CABLE_SLACK_VERTICAL_RECONSTRUCTION_REFUSED",
+    "rule":  "Read the digest-pinned producer diagnostic as JSON. Its refusal field must equal the producer code and its SOURCE manifest digest must match the frozen case. Keep the consumer\u0027s product code, scope, slack samples, no-vertical-payload controls and all other rules unchanged."
+}

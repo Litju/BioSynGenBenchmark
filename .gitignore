@@ -32,3 +32,4 @@ runs/i3/res840/working/
 
 # OpenSim writes a process log into the working directory.
 opensim.log
+evaluation/res908/protected-run/
