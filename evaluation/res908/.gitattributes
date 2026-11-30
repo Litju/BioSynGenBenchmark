@@ -1,0 +1,2 @@
+# Byte-exact files: the spec hash and committed hash file must not change across checkouts.
+* -text

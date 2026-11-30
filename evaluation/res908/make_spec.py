@@ -156,7 +156,7 @@ def expectations(case):
         exp["GUIDE_ATTACHMENT_DISPLACEMENT_A"] = dict(cls="A", expected="WITHIN_A_TOLERANCE")
         exp["LPT_SAMPLE_IDENTITY_A"] = dict(cls="A", expected="EXACT_SOURCE_VALUES")
         exp["EVENT_BRACKET_B"] = dict(cls="B", expected="NOT_EMITTED_OR_CONTAINED_IN_BRACKET")
-        exp["ANALYTICAL_MECHANICS"] = dict(cls="MODEL", expected="TYPED_REFUSAL_OR_ADMITTED_EVIDENCE")
+        exp["ANALYTICAL_MECHANICS"] = dict(cls="B", expected="TYPED_REFUSAL_OR_ADMITTED_EVIDENCE")
         exp["REFUSAL_CODE_MATCH_B"] = dict(cls="B", expected="NO_REFUSAL_REQUIRED")
     elif k == "PLANAR_CONSTRAINED_GUIDE_JITTER":
         exp[clock_a] = dict(cls="A", expected="RECOMPUTE_ONLY_NO_COUPLED_MAP_EMITTED")
@@ -185,7 +185,7 @@ def expectations(case):
         exp["CABLE_DZ_NOMINAL_A"] = dict(cls="A", expected="WITHIN_A_TOLERANCE_ALL_SAMPLES")
         exp["CABLE_INTERVAL_SOUND_A"] = dict(cls="A", expected="INTERVAL_SUPERSET_OF_EXACT_MODEL_INTERVAL")
         exp["CABLE_CONTAINMENT_B"] = dict(cls="B", expected="CONTAINED_ALL_SAMPLES")
-        exp["COM_3D_POWER"] = dict(cls="MODEL", expected="TYPED_REFUSAL")
+        exp["COM_3D_POWER"] = dict(cls="B", expected="TYPED_REFUSAL")
         exp["REFUSAL_CODE_MATCH_B"] = dict(cls="B", expected="NO_REFUSAL_REQUIRED")
     elif k == "SPATIAL_HOLD":
         exp[clock_a] = dict(cls="A", expected="ADMITTED_BOUNDED_AND_HELD_OUT_FEASIBLE")
@@ -209,7 +209,7 @@ def expectations(case):
         exp["CABLE_DZ_NOMINAL_A"] = dict(cls="A", expected="WITHIN_A_TOLERANCE_ALL_SAMPLES", window=window)
         exp["CABLE_INTERVAL_SOUND_A"] = dict(cls="A", expected="INTERVAL_SUPERSET_OF_EXACT_MODEL_INTERVAL", window=window)
         exp["CABLE_CONTAINMENT_B"] = dict(cls="B", expected="CONTAINED_ALL_SAMPLES", window=window)
-        exp["POST_RELEASE_MECHANICS"] = dict(cls="MODEL", expected="TYPED_REFUSAL")
+        exp["POST_RELEASE_MECHANICS"] = dict(cls="B", expected="TYPED_REFUSAL")
         exp["REFUSAL_CODE_MATCH_B"] = dict(cls="B", expected="NO_REFUSAL_REQUIRED_FOR_PRE_RELEASE")
     else:
         raise SystemExit(f"unknown kind {k}")
