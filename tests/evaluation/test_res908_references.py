@@ -169,10 +169,10 @@ class EvaluatorGateTests(unittest.TestCase):
             E.run_protected_conformance(spec, LAKE, LAKE, E.ConsumerResultAdapter(),
                                         expected_sha256="0" * 64, environ=env)
 
-    def test_protected_phase_passes_gate_then_stops_at_unimplemented_loader(self):
+    def test_protected_phase_passes_gate_then_stops_at_unregistered_reference(self):
         spec = E.load_spec()
         env = {E.PHASE_ENV: "1"}
-        with self.assertRaises(NotImplementedError):
+        with self.assertRaises(E.ProtectedReferenceUnavailable):
             E.run_protected_conformance(spec, LAKE, LAKE, E.ConsumerResultAdapter(),
                                         expected_sha256=spec["spec_sha256"], environ=env)
 
@@ -322,7 +322,8 @@ class ClockReceiptComparisonTests(unittest.TestCase):
 
     def _receipt(self, **over):
         from fractions import Fraction
-        vertices = [[f"{a.numerator}/{a.denominator}", f"{b.numerator}/{b.denominator}"]
+        # The consumer emits each vertex as (beta, alpha) (bounded_affine_clock.py: `for beta, alpha in polygon`).
+        vertices = [[f"{b.numerator}/{b.denominator}", f"{a.numerator}/{a.denominator}"]
                     for a, b in self.ident["vertices"]]
         betas = [b for _, b in self.ident["vertices"]]
         lo, hi = min(betas), max(betas)
