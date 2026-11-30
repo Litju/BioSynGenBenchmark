@@ -70,11 +70,12 @@ def _vertices(cons):
 def affine_identification(device_edges, reference_edges, bound, fit=FIT_EDGES, held_out=HELD_OUT_EDGES):
     """Bounded affine identification between two device clocks from four capture edges.
 
-    Both devices observe the same four external pulse edges, so the map y = alpha + beta*x from the
-    force-native edges (x = device_edges) to the lpt-native edges (y = reference_edges) is identifiable
-    from device-native edges alone. Each edge carries capture error bound e on each side. The reference
-    edge argument name is historical: here it is the second DEVICE's native edges. Protected reference
-    edge times are never passed to this function in phase A.
+    Both devices observe the same four external pulse edges, so the relative map
+    y = alpha + beta*x from LPT-native edges (x = device_edges) to FORCE-native edges
+    (y = reference_edges) is identifiable from device-native edges alone. This is a RELATIVE
+    device map only; it does not establish physical SI time. Each edge carries capture error
+    bound e on each side. The argument name reference_edges is historical: it is the second
+    device's native edges. Protected reference edge times are never passed here.
 
     Returns a dict with status ADMITTED, REFUSED_FIT_INFEASIBLE, or REFUSED_HELD_OUT_INFEASIBLE. For
     ADMITTED it includes exact feasible vertices, their centroid, the base halfspaces and the
@@ -285,3 +286,55 @@ def b_force_integral_tolerance(native_times):
     weights = [dt[0] / 2] + [(dt[k - 1] + dt[k]) / 2 for k in range(1, len(dt))] + [dt[-1] / 2]
     noise = 4 * sigma_effective() * math.sqrt(sum(w * w for w in weights))
     return noise + FORCE_ADC_STEP_N / 2 * sum(weights)
+
+
+# ------------------------------------------------- relative device map (A and B)
+
+def parse_rational(text):
+    """Parse a consumer rational written as 'num/den' (den > 0, integers). Exact."""
+    if not isinstance(text, str) or text.count("/") != 1:
+        raise ValueError("rational must be a 'num/den' string")
+    num_text, den_text = text.split("/")
+    num, den = int(num_text), int(den_text)
+    if den <= 0:
+        raise ValueError("denominator must be positive")
+    return F(num, den)
+
+
+def device_rate(drift_ppm):
+    """Exact rate = 1 + drift_ppm * 1e-6 (producer DeviceClock.rate_scale, biosyngen/i1/instruments.py)."""
+    return 1 + F(drift_ppm) * F(1, 10 ** 6)
+
+
+def true_relative_map(lpt_native_s, clock_lpt, clock_force):
+    """y_true(x) = oF + rF*(x - oL)/rL, the protected relative map from LPT-native to FORCE-native time.
+
+    clock_lpt and clock_force are mappings with offset_s and drift_ppm (protected clocks.lpt and
+    clocks.force, or force_clock and lpt_clock for the spatial reference). Exact Fractions.
+    """
+    o_l, r_l = F(clock_lpt["offset_s"]), device_rate(clock_lpt["drift_ppm"])
+    o_f, r_f = F(clock_force["offset_s"]), device_rate(clock_force["drift_ppm"])
+    x = F(lpt_native_s)
+    return o_f + r_f * (x - o_l) / r_l
+
+
+def relative_map_check(alpha_c, beta_c, b_total, lpt_window_native_s, clock_lpt, clock_force):
+    """Binary B-phase containment of the consumer relative map against the protected true relative map.
+
+    Points: both window ends and every LPT native time inside the window. The consumer map is
+    alpha_c + beta_c * x with x LPT-native. alpha_c and beta_c must be exact Fractions
+    (parsed from num/den strings). b_total is the consumer's B_total in seconds (exact Fraction).
+    No inflation. Returns verdict, margin = B_total - max error, and the location of the max error.
+    """
+    times = sorted({F(v) for v in lpt_window_native_s})
+    if len(times) < 2:
+        raise ValueError("window needs at least two LPT samples")
+    alpha, beta, bound = F(alpha_c), F(beta_c), F(b_total)
+    worst_err, worst_x = F(-1), None
+    for x in times:
+        err = abs((alpha + beta * x) - true_relative_map(x, clock_lpt, clock_force))
+        if err > worst_err:
+            worst_err, worst_x = err, x
+    return {"pass": worst_err <= bound, "max_error_s": worst_err, "B_total_s": bound,
+            "margin_s": bound - worst_err, "max_error_location_lpt_native_s": worst_x,
+            "points": len(times), "physical_time_claim": "INFORMATIONAL_NOT_CLAIMED"}

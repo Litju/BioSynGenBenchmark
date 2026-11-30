@@ -146,7 +146,7 @@ def expectations(case):
     # CLOCK_IDENT_A: device-native inter-device map only. CLOCK_CONTAINMENT_B: protected true map.
     if k == "PLANAR_CONSTRAINED_GUIDE":
         exp["CLOCK_IDENT_A"] = dict(cls="A", expected="ADMITTED_BOUNDED_AND_HELD_OUT_FEASIBLE")
-        exp["CLOCK_CONTAINMENT_B"] = dict(cls="B", expected="TRUE_MAP_ERROR_CONTAINED_IN_B_TOTAL")
+        exp["CLOCK_CONTAINMENT_B"] = dict(cls="B", expected="TRUE_RELATIVE_MAP_CONTAINED_IN_B_TOTAL")
         exp["FORCE_SAMPLE_IDENTITY_A"] = dict(cls="A", expected="EXACT_SOURCE_VALUES")
         exp["FORCE_STATS_A"] = dict(cls="A", expected="WITHIN_A_TOLERANCE")
         exp["GUIDE_ATTACHMENT_DISPLACEMENT_A"] = dict(cls="A", expected="WITHIN_A_TOLERANCE")
@@ -166,7 +166,7 @@ def expectations(case):
         exp["EVENT_BRACKET_B"] = dict(cls="B", expected="NOT_EMITTED")
     elif k == "PLANAR_CABLE_SLACK":
         exp["CLOCK_IDENT_A"] = dict(cls="A", expected="ADMITTED_BOUNDED_AND_HELD_OUT_FEASIBLE")
-        exp["CLOCK_CONTAINMENT_B"] = dict(cls="B", expected="TRUE_MAP_ERROR_CONTAINED_IN_B_TOTAL")
+        exp["CLOCK_CONTAINMENT_B"] = dict(cls="B", expected="TRUE_RELATIVE_MAP_CONTAINED_IN_B_TOTAL")
         exp["FORCE_SAMPLE_IDENTITY_A"] = dict(cls="A", expected="EXACT_SOURCE_VALUES")
         exp["FORCE_STATS_A"] = dict(cls="A", expected="WITHIN_A_TOLERANCE")
         exp["LPT_SAMPLE_IDENTITY_A"] = dict(cls="A", expected="EXACT_SOURCE_VALUES")
@@ -177,7 +177,7 @@ def expectations(case):
         exp["REFUSAL_CODE_MATCH_B"] = dict(cls="B", expected=f"REFUSED_WITH:{REFUSAL_SLACK}")
     elif k == "PLANAR_CABLE_TAUT":
         exp["CLOCK_IDENT_A"] = dict(cls="A", expected="ADMITTED_BOUNDED_AND_HELD_OUT_FEASIBLE")
-        exp["CLOCK_CONTAINMENT_B"] = dict(cls="B", expected="TRUE_MAP_ERROR_CONTAINED_IN_B_TOTAL")
+        exp["CLOCK_CONTAINMENT_B"] = dict(cls="B", expected="TRUE_RELATIVE_MAP_CONTAINED_IN_B_TOTAL")
         exp["FORCE_SAMPLE_IDENTITY_A"] = dict(cls="A", expected="EXACT_SOURCE_VALUES")
         exp["FORCE_STATS_A"] = dict(cls="A", expected="WITHIN_A_TOLERANCE")
         exp["LPT_SAMPLE_IDENTITY_A"] = dict(cls="A", expected="EXACT_SOURCE_VALUES")
@@ -191,7 +191,7 @@ def expectations(case):
         exp["REFUSAL_CODE_MATCH_B"] = dict(cls="B", expected="NO_REFUSAL_REQUIRED")
     elif k == "SPATIAL_HOLD":
         exp["CLOCK_IDENT_A"] = dict(cls="A", expected="ADMITTED_BOUNDED_AND_HELD_OUT_FEASIBLE")
-        exp["CLOCK_CONTAINMENT_B"] = dict(cls="B", expected="TRUE_MAP_ERROR_CONTAINED_IN_B_TOTAL")
+        exp["CLOCK_CONTAINMENT_B"] = dict(cls="B", expected="TRUE_RELATIVE_MAP_CONTAINED_IN_B_TOTAL")
         exp["FORCE_SAMPLE_IDENTITY_A"] = dict(cls="A", expected="EXACT_SOURCE_VALUES")
         exp["FORCE_STATS_A"] = dict(cls="A", expected="WITHIN_A_TOLERANCE")
         exp["FORCE_STATS_B_MODEL"] = dict(cls="B", expected="WITHIN_STATISTICAL_TOLERANCE")
@@ -206,7 +206,7 @@ def expectations(case):
     elif k == "SPATIAL_RELEASE":
         window = "PRE_RELEASE_WINDOW_PROTECTED"
         exp["CLOCK_IDENT_A"] = dict(cls="A", expected="ADMITTED_BOUNDED_AND_HELD_OUT_FEASIBLE")
-        exp["CLOCK_CONTAINMENT_B"] = dict(cls="B", expected="TRUE_MAP_ERROR_CONTAINED_IN_B_TOTAL", window=window)
+        exp["CLOCK_CONTAINMENT_B"] = dict(cls="B", expected="TRUE_RELATIVE_MAP_CONTAINED_IN_B_TOTAL", window=window)
         exp["FORCE_SAMPLE_IDENTITY_A"] = dict(cls="A", expected="EXACT_SOURCE_VALUES")
         exp["FORCE_STATS_A"] = dict(cls="A", expected="WITHIN_A_TOLERANCE", window=window)
         exp["FORCE_STATS_B_MODEL"] = dict(cls="B", expected="WITHIN_STATISTICAL_TOLERANCE", window=window)
@@ -301,18 +301,29 @@ def main(argv=None):
             "T_A_CABLE_INTERVAL": {"applies_to": "A CABLE_INTERVAL_SOUND endpoints",
                                    "formula": "lo_c <= lo_r + tol and hi_c >= hi_r - tol, tol = 4e-15*(L_i+L_0) + 4*u*max(|lo_r|,|hi_r|)",
                                    "derivation": "same rounding model as T_A_CABLE_NOMINAL applied to each endpoint; containment is one-sided (soundness). Narrower-than-exact consumer intervals fail; wider intervals pass and are reported as width."},
-            "T_A_CLOCK": {"applies_to": "A CLOCK_IDENT consumer affine membership and B_total envelope",
-                          "formula": "slack = 16*u*max(1, max|x_i|, max|y_i|) seconds on every halfspace and envelope comparison",
-                          "derivation": "binary64 affine fitting on times <= T_max seconds; capture error 2e-6 s is many orders larger than the slack."},
+            "T_A_CLOCK": {"applies_to": "A CLOCK_IDENT: LPT-native -> FORCE-native relative map from device edges",
+                          "formula": ("polygon vertices and beta interval: exact equality of rationals (num/den strings) with the "
+                                      "independent recomputation; B_total_s >= max over the LPT edge range of the independent envelope "
+                                      "- slack, slack = 16*u*max(1, max|x_i|, max|y_i|) seconds, applied to the binary64 B_total only"),
+                          "derivation": ("Polygon and beta interval are rational functions of the input binary64 edges and "
+                                         "are compared exactly. B_total is a binary64 field from consumer arithmetic on times <= T_max "
+                                         "seconds, so 16u*max(...) absorbs its rounding; capture error 2e-6 s is many orders larger. "
+                                         "The relative map is not physical SI time; no physical-time claim is made.")},
             "T_A_SAMPLE": {"applies_to": "A raw sample identity FORCE and LPT",
                            "formula": "exact equality of binary64 values parsed from the SOURCE CSV text",
                            "derivation": "pass-through of stored values, no arithmetic."},
             "T_A_GUIDE_ATTACHMENT": {"applies_to": "A GUIDE_ATTACHMENT_DISPLACEMENT, d_i - d_0 with sign +1 (frame UP)",
                                      "formula": "|d_c - (d_src_i - d_src_0)| <= 4*u*(|d_src_i| + |d_src_0|)",
                                      "derivation": "one subtraction with rounding u|result| plus sign and storage; factor 4 is margin."},
-            "T_B_CLOCK": {"applies_to": "B CLOCK_CONTAINMENT over the qualified window",
-                          "formula": "|a_c + b_c * t_native_i - t_true_i| <= B_total_c for all i in window (binary, no inflation); report margin = B_total - max error",
-                          "derivation": "the producer's protected sample times are the reference; containment is tested with the consumer's own reported envelope. No extra inflation."},
+            "T_B_CLOCK": {"applies_to": "B CLOCK_CONTAINMENT: consumer relative map vs TRUE RELATIVE map (protected)",
+                          "formula": ("for LPT-native x in the consumer qualified LPT window (both window ends and every LPT sample "
+                                      "native time inside it): y_true(x) = oF + rF*(x - oL)/rL with rate r = 1 + drift_ppm*1e-6; "
+                                      "require |(alpha_c + beta_c*x) - y_true(x)| <= B_total_c (binary, no inflation). Exact Fraction arithmetic. "
+                                      "Report margin = B_total - max error and the max-error location."),
+                          "derivation": ("The protected device clock parameters define the true relative LPT->FORCE map. "
+                                         "The consumer relative map does not establish physical SI time, so the verdict uses the "
+                                         "relative map only. Physical-time comparison is reported as INFORMATIONAL_NOT_CLAIMED and is "
+                                         "outside the verdict. Jitter is zero in all registered clocks that reach this check; the jitter case is refused before it.")},
             "T_B_PROJECTION": {"applies_to": "B CABLE_CONTAINMENT, protected attachment vertical displacement",
                                "formula": "lo_i <= v_i <= hi_i for all i (binary, no inflation); report containment fraction, max violation max_i max(lo_i-v_i, v_i-hi_i, 0), and width min/median/max",
                                "derivation": "v_i is the protected attachment height relative to the protected height at the first sample, using linear interpolation between protected solver frames. Interpolation error between frames is a stated model assumption, not absorbed into the interval."},
@@ -341,21 +352,23 @@ def main(argv=None):
         },
         "clock_a": {
             "inputs": {
-                "device_native_edges": "DIAGNOSTICS/capture_authority.json devices.force.edge_native_times_s and devices.lpt.edge_native_times_s ONLY",
+                "device_native_edges": "DIAGNOSTICS/capture_authority.json devices.lpt.edge_native_times_s (x) and devices.force.edge_native_times_s (y) ONLY",
                 "bound": "capture_error_bound_s, contract_id, mechanism, capture_accuracy_status, fit_edge_indices, held_out_edge_indices",
                 "reference_edge_times_s": "PROTECTED. Never read in phase A. Used only by the B-phase protected clock check.",
                 "loader": ("evaluate.extract_capture_device_view: key-allowlist loader. Parses the file, returns only the allowlisted "
                            "keys, and discards everything else. A test asserts that no reference_* key is returned.")},
-            "identification": ("Inter-device map: both devices observed the same four external pulse edges, so the affine map "
-                               "y = alpha + beta*x from force-native edges x to lpt-native edges y is identifiable from device edges "
-                               "alone. Fit edges 0 and 3, held-out edges 1 and 2, each edge within capture_error_bound_s on both sides."),
+            "identification": ("Relative map LPT-native -> FORCE-native, y = alpha + beta*x with x = LPT-native edges and "
+                               "y = FORCE-native edges. Both devices observed the same four external pulse edges, so this map is "
+                               "identifiable from device edges alone. It is a RELATIVE device map and does not establish physical SI time. "
+                               "Fit edges 0 and 3, held-out edges 1 and 2, each edge within capture_error_bound_s on both sides."),
             "algorithm": ("Feasible polygon of (alpha, beta): fit-edge halfspaces "
                           "alpha + beta(x_i - e) <= y_i + e and alpha + beta(x_i + e) >= y_i - e, "
                           "beta in [(1-p)/(1+p), (1+p)/(1-p)] with p = 1e-3, |alpha| <= 3600(1+beta_max). "
                           "Vertices by pairwise line intersections in exact rationals. Held-out edges admitted only if the "
                           "joint halfspaces keep a feasible vertex. Envelope about the vertex centroid."),
-            "consumer_checks": ["consumer alpha,beta inside base polygon within slack",
-                                "consumer B_total(x) >= envelope about its own centre - slack over the window",
+            "consumer_checks": ["consumer polygon vertices (num/den strings) equal the independent vertex set exactly",
+                                "consumer beta interval (num/den strings) equals the independent [min beta, max beta] exactly",
+                                "consumer B_total_s (binary64) >= independent envelope over the LPT edge range - 16u slack",
                                 "consumer refuses if the independent identification refuses (held-out or fit infeasible)",
                                 "jitter case: a consumer coupled map is a FAIL"]},
         "bounded_mechanics_rule": ("Analytical apparatus mechanics (guide, planar) are scored only if the consumer result "
@@ -368,6 +381,13 @@ def main(argv=None):
         "projection_refusal_rule": PROJECTION_REFUSAL_RULE,
         "projection_geometry_refusal_codes": PROJECTION_GEOMETRY_REFUSAL_CODES,
         "protected_inputs": {
+            "clock_parameters": {
+                "planar": ("TRUTH reference.json clocks.force and clocks.lpt: writer biosyngen/i2/paired_export.py:254 and :324, "
+                           "fields offset_s, drift_ppm (sample_period_s, jitter_sd_s also written). Rate = 1 + drift_ppm*1e-6 "
+                           "(DeviceClock.rate_scale, biosyngen/i1/instruments.py:59-61)."),
+                "spatial": ("TRUTH reference.json.gz force_clock and lpt_clock: writer scripts/export_spatial_hold_observations.py:118 "
+                            "(asdict of the device clock; same fields and rate definition)."),
+                "map": "y_true(x) = oF + rF*(x - oL)/rL, x LPT-native, y FORCE-native (relative, not physical)"},
             "note": ("Key names derived from producer writer code, not from any truth file. Fields marked "
                      "resolve_at_protected_phase_from_code have no writer confirmation and must be read from code at the protected phase."),
             "planar_reference": {
@@ -397,7 +417,8 @@ def main(argv=None):
                            "not_emitted_counts", "status_counts_per_class"],
         "status_vocabulary": ["PASS", "FAIL", "NOT_EMITTED", "REFUSED_AS_EXPECTED", "REFUSED_UNEXPECTED",
                               "NOT_APPLICABLE", "NOT_IMPLEMENTED", "NOT_PERFORMED", "BLOCKED_OPEN_DECISION",
-                              "BLOCKED_PROTECTED_WINDOW", "REFUSED_MIXED_CONSUMER_REVISION", "CORRECT_REFUSAL"],
+                              "BLOCKED_PROTECTED_WINDOW", "REFUSED_MIXED_CONSUMER_REVISION", "CORRECT_REFUSAL",
+                              "INFORMATIONAL_NOT_CLAIMED"],
     }
     spec["spec_sha256"] = spec_hash(spec)
     out = args.out_dir

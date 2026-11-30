@@ -187,7 +187,7 @@ class ConsumerResultAdapter:
         raise NotImplementedError("consumer result format not fixed")
 
     def clock_identification(self, case_key):
-        """Return {'status': 'ADMITTED' or a refusal code, 'alpha_s', 'beta', 'B_total_s'} for the device map."""
+        """Return the relative-map receipt: status, polygon_vertices and beta_interval as 'num/den' string pairs, and B_total_s (binary64)."""
         raise NotImplementedError("consumer result format not fixed")
 
     def cable_nominal(self, case_key):
@@ -248,7 +248,12 @@ def _compare_force_stats(case_key, adapter, source):
 
 
 def _compare_clock(case_key, adapter, view, expect_no_map):
-    """A-phase clock: independent inter-device identification from device-native edges only."""
+    """A-phase clock: independent LPT-native -> FORCE-native relative map from device-native edges only.
+
+    Exact comparison where both sides are rational: polygon vertices and the beta interval (num/den
+    strings from the consumer receipt). B_total is a binary64 field and is compared with the 16u slack.
+    The relative map is not physical time and no physical-time claim is made here.
+    """
     try:
         got = adapter.clock_identification(case_key)
     except NotImplementedError:
@@ -257,9 +262,9 @@ def _compare_clock(case_key, adapter, view, expect_no_map):
         return _row("CLOCK_IDENT_A", "FAIL", reason="capture contract or mechanism mismatch")
     if list(view["fit_edge_indices"]) != list(R.FIT_EDGES) or list(view["held_out_edge_indices"]) != list(R.HELD_OUT_EDGES):
         return _row("CLOCK_IDENT_A", "FAIL", reason="edge index convention mismatch")
-    force_x = view["devices"]["force"]["edge_native_times_s"]
-    lpt_y = view["devices"]["lpt"]["edge_native_times_s"]
-    ident = R.affine_identification(force_x, lpt_y, view["capture_error_bound_s"])
+    lpt_x = view["devices"]["lpt"]["edge_native_times_s"]
+    force_y = view["devices"]["force"]["edge_native_times_s"]
+    ident = R.affine_identification(lpt_x, force_y, view["capture_error_bound_s"])
     if expect_no_map:
         status = "PASS" if got.get("status") != "ADMITTED" else "FAIL"
         return _row("CLOCK_IDENT_A", status, independent=ident["status"], reason="coupled map must not be emitted")
@@ -268,13 +273,21 @@ def _compare_clock(case_key, adapter, view, expect_no_map):
         return _row("CLOCK_IDENT_A", status, independent=ident["status"])
     if got.get("status") != "ADMITTED":
         return _row("CLOCK_IDENT_A", "FAIL", independent="ADMITTED", consumer=got.get("status"))
-    slack = 16 * R.U * max(F(1), max(abs(F(v)) for v in force_x + lpt_y))
-    alpha, beta = got["alpha_s"], got["beta"]
-    member = R.affine_membership(ident, alpha, beta, slack)
-    env_ok = all(float(got["B_total_s"]) >= float(R.clock_envelope(ident, F(x), centre=(alpha, beta))) - float(slack)
-                 for x in (min(force_x), max(force_x)))
-    return _row("CLOCK_IDENT_A", "PASS" if member and env_ok else "FAIL", independent="ADMITTED",
-                membership=member, envelope_ok=env_ok)
+    # Exact: polygon vertices and beta interval.
+    consumer_vertices = {(R.parse_rational(a), R.parse_rational(b)) for a, b in got["polygon_vertices"]}
+    own_vertices = set(ident["vertices"])
+    own_betas = [b for _, b in ident["vertices"]]
+    consumer_beta = tuple(R.parse_rational(v) for v in got["beta_interval"])
+    polygon_exact = consumer_vertices == own_vertices
+    beta_exact = consumer_beta == (min(own_betas), max(own_betas))
+    # binary64 field: B_total, slack 16u on the envelope comparison only.
+    slack = 16 * R.U * max(F(1), max(abs(F(v)) for v in lpt_x + force_y))
+    envelope = max(R.clock_envelope(ident, F(x)) for x in (min(lpt_x), max(lpt_x)))
+    b_total = F(got["B_total_s"])
+    envelope_ok = b_total + slack >= envelope
+    ok = polygon_exact and beta_exact and envelope_ok
+    return _row("CLOCK_IDENT_A", "PASS" if ok else "FAIL", independent="ADMITTED",
+                polygon_exact=polygon_exact, beta_interval_exact=beta_exact, envelope_ok=envelope_ok)
 
 
 def _cable_rows(case_key, adapter, manifest, angle, whole_record_refusal):

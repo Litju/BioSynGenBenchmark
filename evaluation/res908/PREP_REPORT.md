@@ -47,7 +47,7 @@ spacing, slack flags, sample values for a sanity check), and producer source cod
     signature with a docstring naming the artifacts and keys. It is not implemented.
 - Tests: `tests/evaluation/test_res908_references.py`, unittest. Run with
   `PYTHONPATH=<worktree> <venv python> -m unittest tests.evaluation.test_res908_references`.
-  Result: 27 tests OK, including a regenerated-spec byte comparison and a lake-backed SOURCE
+  Result: 34 tests OK, including a regenerated-spec byte comparison and a lake-backed SOURCE
   digest check. pytest is not installed in the producer venv, so unittest was used.
 
 ## Lead decisions applied (third commit)
@@ -56,7 +56,7 @@ spacing, slack flags, sample values for a sanity check), and producer source cod
    clock identification is an inter-device map from the force-native edges to the lpt-native
    edges, which observe the same pulse edges. Capture authority is read only through
    `extract_capture_device_view`, an allowlist loader. A test asserts no `reference_*` key is
-   returned. The B-phase clock check is the true map error contained in consumer B_total.
+   returned. The B-phase clock check is the true LPT-to-FORCE relative map (protected clock parameters, exact Fractions) contained in consumer B_total. Physical time is not claimed.
    Release window quantities in phase A report BLOCKED_PROTECTED_WINDOW, because the 1.0 s
    boundary needs the protected physical-time map. Lead to confirm that deferral.
 2. **Consumer binding by single integrated head.** No attempt ids or revisions are pinned. The

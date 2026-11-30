@@ -17,6 +17,7 @@ if str(REPO) not in sys.path:
 
 from evaluation.res908 import evaluate as E  # noqa: E402
 from evaluation.res908 import references as R  # noqa: E402
+from fractions import Fraction as F  # noqa: E402
 
 LAKE = Path("E:/Data/Lake/Biomechanics")
 LAKE_PRESENT = (LAKE / "source/objects/sha256").is_dir()
@@ -257,6 +258,103 @@ class ConsumerBindingAndProjectionTests(unittest.TestCase):
         self.assertEqual(E.classify_projection("LPT_CABLE_GEOMETRY_UNSUPPORTED", 0), "FAIL")
         self.assertEqual(E.classify_projection("LPT_CABLE_GEOMETRY_UNSUPPORTED", 5), "CORRECT_REFUSAL")
         self.assertEqual(E.classify_projection("SOME_OTHER_CODE", 5), "FAIL")
+
+
+class RelativeMapTests(unittest.TestCase):
+    CLOCK_LPT = {"offset_s": -0.0137, "drift_ppm": -60.0}
+    CLOCK_FORCE = {"offset_s": 0.0021, "drift_ppm": 35.0}
+
+    def _exact_truth_map(self):
+        from fractions import Fraction
+        y0 = R.true_relative_map(0, self.CLOCK_LPT, self.CLOCK_FORCE)
+        beta = R.device_rate(35.0) / R.device_rate(-60.0)
+        return y0, beta
+
+    def test_parse_rational_is_exact(self):
+        from fractions import Fraction
+        self.assertEqual(R.parse_rational("-3/7"), Fraction(-3, 7))
+        with self.assertRaises(ValueError):
+            R.parse_rational("1.5")
+        with self.assertRaises(ValueError):
+            R.parse_rational("1/0")
+
+    def test_exact_true_map_passes_with_zero_error(self):
+        from fractions import Fraction
+        alpha, beta = self._exact_truth_map()
+        lpt_window = [0.0, 0.5, 1.0, 1.5]
+        result = R.relative_map_check(alpha, beta, Fraction(1, 10 ** 9), lpt_window,
+                                      self.CLOCK_LPT, self.CLOCK_FORCE)
+        self.assertTrue(result["pass"])
+        self.assertEqual(result["max_error_s"], 0)
+        self.assertEqual(result["physical_time_claim"], "INFORMATIONAL_NOT_CLAIMED")
+
+    def test_offset_beyond_b_total_fails_and_locates_max_error(self):
+        from fractions import Fraction
+        alpha, beta = self._exact_truth_map()
+        lpt_window = [0.0, 0.5, 1.0, 1.5]
+        result = R.relative_map_check(alpha + Fraction(1, 1000), beta, Fraction(1, 10 ** 4), lpt_window,
+                                      self.CLOCK_LPT, self.CLOCK_FORCE)
+        self.assertFalse(result["pass"])
+        self.assertLess(result["margin_s"], 0)
+        self.assertIn(result["max_error_location_lpt_native_s"], [F(v) for v in lpt_window])
+
+    def test_b_total_at_error_is_binary_pass(self):
+        from fractions import Fraction
+        alpha, beta = self._exact_truth_map()
+        shifted = alpha + Fraction(1, 1000)
+        err = R.relative_map_check(shifted, beta, Fraction(1), [0.0, 1.0], self.CLOCK_LPT, self.CLOCK_FORCE)["max_error_s"]
+        self.assertTrue(R.relative_map_check(shifted, beta, err, [0.0, 1.0], self.CLOCK_LPT, self.CLOCK_FORCE)["pass"])
+        self.assertFalse(R.relative_map_check(shifted, beta, err - Fraction(1, 10 ** 30), [0.0, 1.0],
+                                              self.CLOCK_LPT, self.CLOCK_FORCE)["pass"])
+
+
+class ClockReceiptComparisonTests(unittest.TestCase):
+    def setUp(self):
+        self.x = [0.0, 1.9, 4.2, 6.0]
+        self.y = [0.00021 + 1.00003 * x + d for x, d in zip(self.x, [1e-6, -1e-6, 5e-7, -5e-7])]
+        self.view = {"contract_id": E.CAPTURE_CONTRACT, "mechanism": E.CAPTURE_MECHANISM,
+                     "fit_edge_indices": [0, 3], "held_out_edge_indices": [1, 2],
+                     "capture_error_bound_s": 2e-6,
+                     "devices": {"lpt": {"edge_native_times_s": self.x},
+                                 "force": {"edge_native_times_s": self.y}}}
+        ident = R.affine_identification(self.x, self.y, 2e-6)
+        self.ident = ident
+
+    def _receipt(self, **over):
+        from fractions import Fraction
+        vertices = [[f"{a.numerator}/{a.denominator}", f"{b.numerator}/{b.denominator}"]
+                    for a, b in self.ident["vertices"]]
+        betas = [b for _, b in self.ident["vertices"]]
+        lo, hi = min(betas), max(betas)
+        receipt = {"status": "ADMITTED", "polygon_vertices": vertices,
+                   "beta_interval": [f"{lo.numerator}/{lo.denominator}", f"{hi.numerator}/{hi.denominator}"],
+                   "B_total_s": float(max(R.clock_envelope(self.ident, F(x)) for x in (0.0, 6.0))) + 1e-12}
+        receipt.update(over)
+        return receipt
+
+    def _adapter(self, receipt):
+        class Fixed(E.ConsumerResultAdapter):
+            def clock_identification(self, case_key):
+                return receipt
+        return Fixed()
+
+    def test_exact_receipt_passes(self):
+        row = E._compare_clock("k", self._adapter(self._receipt()), self.view, expect_no_map=False)
+        self.assertEqual(row["status"], "PASS", row)
+        self.assertTrue(row["polygon_exact"] and row["beta_interval_exact"])
+
+    def test_one_vertex_off_by_one_ulp_of_rational_fails(self):
+        receipt = self._receipt()
+        num, den = receipt["polygon_vertices"][0][0].split("/")
+        receipt["polygon_vertices"][0][0] = f"{int(num) + 1}/{den}"
+        row = E._compare_clock("k", self._adapter(receipt), self.view, expect_no_map=False)
+        self.assertEqual(row["status"], "FAIL")
+        self.assertFalse(row["polygon_exact"])
+
+    def test_b_total_too_small_fails(self):
+        row = E._compare_clock("k", self._adapter(self._receipt(B_total_s=0.0)), self.view, expect_no_map=False)
+        self.assertEqual(row["status"], "FAIL")
+        self.assertFalse(row["envelope_ok"])
 
 
 class LakeBackedTests(unittest.TestCase):
