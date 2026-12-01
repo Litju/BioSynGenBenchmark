@@ -36,7 +36,12 @@ NEW_ATTEMPT = ("guide_827b4359", "jitter_9f0b6d0a")
 PUBLISHED_V2 = {"taut_bd2bd8c0": "res908v2-taut_bd2bd8c0-2b88c2b6ccd9-r2-7705d350c730",
                 "slack_bce24d2c": "res908-slack_bce24d2c-posteval-bd0738cb491f",
                 "release_02b17a33": "res908v2-release_02b17a33-2b88c2b6ccd9-r2-493c748a6185"}
-REPLACED = {"FORCE_STATS_B_MODEL", "EVENT_BRACKET_B", "FORCE_STATS_B_PRE_RELEASE"}
+# Rows the frozen amendment replaces, per case (make_spec_v3 rows.*.replaces_v2_row). Every other v2 row is carried.
+REPLACED = {"guide_827b4359": {"FORCE_STATS_B_MODEL", "EVENT_BRACKET_B"},
+            "jitter_9f0b6d0a": {"FORCE_STATS_B_MODEL", "EVENT_BRACKET_B"},
+            "taut_bd2bd8c0": {"FORCE_STATS_B_MODEL"},
+            "slack_bce24d2c": {"FORCE_STATS_B_MODEL"},
+            "release_02b17a33": {"FORCE_STATS_B_PRE_RELEASE"}}
 
 
 def gate(environ, expected_rules_sha256):
@@ -96,6 +101,9 @@ def release_window(case, adapter, lake_root, ref, manifest, streams, work):
     if proc.returncode != 0:
         return {"FORCE_STATS_B_PRE_RELEASE": {"status": "NOT_EMITTED", "reason": f"window refused {result}"}}, []
     natives = sorted({h["native_receipt"]["native_extension_sha256"] for h in result["results"]})
+    if result["window_samples"] != len(positions) or result.get("gap_count_in_window", 0) != 0:
+        raise E.SpecIntegrityError(f"{key}: window computation selected {result['window_samples']} samples, "
+                                   f"expected {len(positions)}")
     identity = {"kind": "EVALUATOR_CONTROLLED_PRODUCT_WINDOW_COMPUTATION",
                 "computation_id": result["computation_id"], "request_sha256": result["request_sha256"],
                 "plate2bar_revision": _git(P2B_ROOT, "rev-parse", "HEAD"),
@@ -126,6 +134,8 @@ def release_window(case, adapter, lake_root, ref, manifest, streams, work):
 def run(lake_root=E2.LAKE_ROOT_DEFAULT, expected_rules_sha256=None, environ=None, publish=False):
     environ = os.environ if environ is None else environ
     spec2, spec3, file3 = gate(environ, expected_rules_sha256)
+    if _git(P2B_ROOT, "status", "--porcelain", "--", "src", "scripts") != "":
+        raise E.ProtectedPhaseRefused("Plate2Bar product tree is not clean at the pinned revision")
     pins = E3.load_pins_v3(spec3)
     by_key = {p["case_key"]: p for p in pins["cases"]}
     cases = {c["case_key"]: dict(c, consumer_attempt_id=by_key[c["case_key"]]["consumer_attempt_id"],
@@ -162,10 +172,12 @@ def run(lake_root=E2.LAKE_ROOT_DEFAULT, expected_rules_sha256=None, environ=None
             published, _ = _published_statuses(lake_root, PUBLISHED_V2[key])
             mine = dict(PB.named_statuses(a_rows, b_rows))
             diffs = sorted(n for n in set(published) | set(mine)
-                           if published.get(n) != mine.get(n) and n.split(".")[0] not in REPLACED)
+                           if published.get(n) != mine.get(n) and n.split(".")[0] not in REPLACED[key])
             replay = {"published_execution_id": PUBLISHED_V2[key], "consistent": not diffs, "differences": diffs}
-        for name in REPLACED:
-            b_rows.pop(name, None)
+        for name in REPLACED[key]:
+            if name not in b_rows:
+                raise E.SpecIntegrityError(f"{key}: replaced v2 row {name} absent before replacement")
+            b_rows.pop(name)
         if key in PLANAR:
             b_rows.update(E3.planar_force_rows(case, adapter, loaded, manifest, streams))
         if key in EVENTS:
