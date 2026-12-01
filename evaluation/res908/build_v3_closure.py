@@ -18,6 +18,13 @@ PREVIOUS = {"guide_827b4359": "res908v2-guide_827b4359-2b88c2b6ccd9-r2-cd4b62a48
             "taut_bd2bd8c0": "res908v2-taut_bd2bd8c0-2b88c2b6ccd9-r2-7705d350c730",
             "slack_bce24d2c": "res908-slack_bce24d2c-posteval-bd0738cb491f",
             "release_02b17a33": "res908v2-release_02b17a33-2b88c2b6ccd9-r2-493c748a6185"}
+# First amendment-3 publication: its driver removed carried v2 rows the frozen amendment does not replace
+# (release lost nine FORCE_STATS_B_MODEL rows). Superseded as an implementation defect; bytes retained.
+V3_RUN1 = {"guide_827b4359": "res908v3-guide_827b4359-c5b177d5351f-ac502a85c961",
+           "jitter_9f0b6d0a": "res908v3-jitter_9f0b6d0a-c5b177d5351f-ea3878aab998",
+           "taut_bd2bd8c0": "res908v3-taut_bd2bd8c0-c5b177d5351f-2f4b632e1e74",
+           "slack_bce24d2c": "res908v3-slack_bce24d2c-c5b177d5351f-9f59c7eaac20",
+           "release_02b17a33": "res908v3-release_02b17a33-c5b177d5351f-211d8b0fdd47"}
 DISPOSITION = {
     "guide_827b4359": "VERIFIED_POSITIVE_COMPARISON: clock, FORCE observation and planar instrument model, guide "
                       "displacement, guided event brackets (onset, reversal, termination contained); mechanics, COM, "
@@ -49,7 +56,14 @@ def build(lake_root=E2.LAKE_ROOT_DEFAULT):
     entries = []
     for key, previous in PREVIOUS.items():
         current = V3["cases"][key]["evaluation"]
-        entries.append({"case_key": key, "superseded_execution_id": previous,
+        entries.append({"case_key": key, "superseded_execution_id": V3_RUN1[key],
+                        "superseded_receipt_sha256": _receipt_sha(lake_root, V3_RUN1[key]),
+                        "reason_code": "AMENDMENT_DRIVER_DEFECT_CARRIED_ROWS_DROPPED",
+                        "current_execution_id": current["execution_id"],
+                        "current_receipt_sha256": _receipt_sha(lake_root, current["execution_id"]),
+                        "current_disposition": current["verdict"], "original_bytes_retained": True,
+                        "evaluator_default": "EXCLUDE_HISTORICAL"})
+        entries.append({"case_key": key, "superseded_execution_id": previous, "reason_code": "AMENDMENT_3",
                         "superseded_receipt_sha256": _receipt_sha(lake_root, previous),
                         "current_execution_id": current["execution_id"],
                         "current_receipt_sha256": _receipt_sha(lake_root, current["execution_id"]),
